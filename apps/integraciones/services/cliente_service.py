@@ -6,6 +6,9 @@ from apps.auditoria.models import LogAuditoria, NivelRiesgo, CategoriaEvento
 from ..models import ClienteRemoto
 from ..graphql.types import ClienteSsoType
 from apps.integraciones.services.mock_informix import MOCK_ESTUDIANTES
+from apps.auditoria.security import anonymize_ip, is_authorized_origin
+from apps.auditoria.alerts import register_failed_login, clear_failed_login
+from apps.auditoria.security import hmac_student_id, stable_payload_hash
 
 
 class ClienteService:
@@ -38,16 +41,13 @@ class ClienteService:
         origen_actual = audit_data.get('origin') or ''
         referer_actual = audit_data.get('referer') or ''
 
-        origenes_limpios = [str(o).strip().rstrip('/') for o in origenes_permitidos]
-        origen_peticion = origen_actual.rstrip('/')
-
-        if origen_peticion:
-            if origen_peticion not in origenes_limpios:
-                return f"Origen de la petición bloqueado: {origen_peticion}"
+        if origen_actual:
+            if not is_authorized_origin(origen_actual, origenes_permitidos):
+                return f"Origen de la petición bloqueado: {origen_actual}"
             return None
 
         if referer_actual:
-            if not any(referer_actual.startswith(o) for o in origenes_limpios):
+            if not is_authorized_origin(referer_actual, origenes_permitidos):
                 return f"Referer no autorizado: {referer_actual}"
             return None
 
@@ -102,10 +102,20 @@ class ClienteService:
     def registrar_incidente_seguridad(self, msj_error: str, registro: str, audit_data: dict):
         """Repository logic delegada para mantener el Clean Code"""
         LogAuditoria.objects.create(
-            ip_origen=audit_data.get('ip', '0.0.0.0'),
+            ip_origen=anonymize_ip(audit_data.get('ip', '0.0.0.0')),
+            correlation_id=audit_data.get('correlation_id') or uuid.uuid4(),
             user_agent=audit_data.get('user_agent', ''),
             origin_header=audit_data.get('origin', ''),
             operacion_nombre='consultar_estudiante_externo_RECHAZADO',
+            event_type='EVT-04',
+            alert_code='INVALID_ORIGIN' if 'origen' in msj_error.lower() or 'referer' in msj_error.lower() else '',
+            alert_subtype='INVALID_ORIGIN' if 'origen' in msj_error.lower() or 'referer' in msj_error.lower() else 'SCHEMA_VIOLATION',
+            source_origin=audit_data.get('origin', ''),
+            # expected_origin='',
+            expected_origin='CONFIGURACION_SISTEMA_LOCAL',
+            raw_payload_hash=stable_payload_hash({"registro": registro, "error": msj_error}),
+            severity='CRITICAL',
+            action_taken='ACCESS_BLOCKED',
             operacion_tipo='query',
             query_graphql=f"Intento de consulta de registro: {registro}",
             nivel_riesgo=NivelRiesgo.CRITICO,
@@ -113,6 +123,78 @@ class ClienteService:
             tuvo_error=True,
             error_detalle=msj_error,
             requiere_revision=True
+        )
+
+    def registrar_transferencia_datos(self, cliente, registro: str, data: dict, audit_data: dict):
+        consent_reference = str((cliente.configuracion_retorno or {}).get("consent_reference", "")).strip()
+        convention_clause = str((cliente.configuracion_retorno or {}).get("convention_clause", "")).strip()
+        if not consent_reference or not convention_clause:
+            raise Exception("Falta metadata de cumplimiento para EVT-03 (consent_reference/convention_clause).")
+
+        LogAuditoria.objects.create(
+            usuario=None,
+            ip_origen=anonymize_ip(audit_data.get("ip", "0.0.0.0")),
+            correlation_id=audit_data.get("correlation_id") or uuid.uuid4(),
+            user_agent=audit_data.get("user_agent", ""),
+            origin_header=audit_data.get("origin", ""),
+            operacion_nombre="TRANSFERENCIA_DATOS_ESTUDIANTE",
+            event_type="EVT-03",
+            operacion_tipo="query",
+            query_graphql=f"Transferencia autorizada para registro {registro}",
+            variables_json={"campos": list(data.keys())},
+            student_id_hash=hmac_student_id(registro),
+            data_categories=list(data.keys()),
+            payload_size_bytes=len(str(data).encode("utf-8")),
+            destination_endpoint=str((cliente.urls_devolucion_llamada or [""])[0]),
+            http_status_code=200,
+            transfer_duration_ms=0,
+            nivel_riesgo=NivelRiesgo.INFO,
+            categoria=CategoriaEvento.DATA_READ,
+            consent_reference=consent_reference,
+            convention_clause=convention_clause,
+            tuvo_error=False,
+        )
+
+    def registrar_evento_autenticacion(self, registro: str, success: bool, audit_data: dict, failure_reason: str = ""):
+        LogAuditoria.objects.create(
+            ip_origen=anonymize_ip((audit_data or {}).get("ip", "0.0.0.0")),
+            correlation_id=(audit_data or {}).get("correlation_id") or uuid.uuid4(),
+            user_agent=(audit_data or {}).get("user_agent", ""),
+            origin_header=(audit_data or {}).get("origin", ""),
+            # session_id=(audit_data or {}).get("session_id", ""),
+            session_id=(audit_data or {}).get("session_id") or "API_SIN_SESION",
+            operacion_nombre="AUTENTICACION_ESTUDIANTE",
+            event_type="EVT-02",
+            categoria=CategoriaEvento.AUTH,
+            nivel_riesgo=NivelRiesgo.INFO if success else NivelRiesgo.CRITICO,
+            student_id_hash=hmac_student_id(registro),
+            auth_method="USERNAME_PASSWORD",
+            failure_reason="" if success else (failure_reason or "INVALID_CREDENTIALS"),
+            attempt_count=0 if success else 1,
+            token_issued=success,
+            token_expiry_utc=timezone.now() + timezone.timedelta(minutes=5) if success else None,
+            mfa_used=False,
+            tuvo_error=not success,
+            error_detalle="" if success else "Autenticacion fallida.",
+        )
+
+    def registrar_cierre_sesion(self, registro: str, audit_data: dict, close_reason: str, token_revoked: bool):
+        LogAuditoria.objects.create(
+            ip_origen=anonymize_ip((audit_data or {}).get("ip", "0.0.0.0")),
+            correlation_id=(audit_data or {}).get("correlation_id") or uuid.uuid4(),
+            user_agent=(audit_data or {}).get("user_agent", ""),
+            origin_header=(audit_data or {}).get("origin", ""),
+            # session_id=(audit_data or {}).get("session_id", ""),
+            session_id=(audit_data or {}).get("session_id") or "API_SIN_SESION",
+            operacion_nombre="CIERRE_SESION_ESTUDIANTE",
+            event_type="EVT-05",
+            categoria=CategoriaEvento.AUTH,
+            nivel_riesgo=NivelRiesgo.INFO,
+            student_id_hash=hmac_student_id(registro),
+            session_duration_seconds=0,
+            close_reason=close_reason,
+            token_revoked=token_revoked,
+            tuvo_error=False,
         )
 
     def ejecutar_consulta_segura(self, auth_header: str, ticket: str, audit_data: dict) -> dict:
@@ -139,8 +221,9 @@ class ClienteService:
                 raise Exception(f"Límite excedido: {consumo}/{cliente.limite_peticiones_hora} peticiones/hora.")
 
             registro_real = self.consumir_ticket(ticket)
-    
-            return self.simular_consulta_informix(cliente, registro_real)
+            data = self.simular_consulta_informix(cliente, registro_real)
+            self.registrar_transferencia_datos(cliente, registro_real, data, audit_data)
+            return data
 
         except Exception as e:
             self.registrar_incidente_seguridad(str(e), ticket, audit_data)
@@ -153,7 +236,26 @@ class ClienteService:
         estudiante = MOCK_ESTUDIANTES.get(registro)
         
         if not estudiante or estudiante["password"] != password:
+            failures = register_failed_login(registro)
+            self.registrar_evento_autenticacion(
+                registro=registro,
+                success=False,
+                audit_data=audit_data or {},
+                failure_reason="INVALID_CREDENTIALS",
+            )
+            if failures >= 3:
+                self.registrar_incidente_seguridad(
+                    "3 intentos fallidos de login en ventana de 5 minutos.",
+                    registro,
+                    audit_data or {},
+                )
             raise Exception("Credenciales universitarias incorrectas.")
+        clear_failed_login(registro)
+        self.registrar_evento_autenticacion(
+            registro=registro,
+            success=True,
+            audit_data=audit_data or {},
+        )
         
         cliente = self.repository.obtener_activo_por_id(client_id)
         if not cliente:
@@ -184,6 +286,7 @@ class ClienteService:
             minutos_validez=5, 
             usos=1
         )
+        cache.set(f"sso_ticket:{ticket}", registro, timeout=300)
 
         return ticket
 
@@ -202,7 +305,18 @@ class ClienteService:
             
         auth_obj.save()
         
-        return auth_obj.registro_estudiante
+        registro_real = cache.get(f"sso_ticket:{ticket}")
+        if not registro_real:
+            raise Exception("El código expiró o no tiene contexto de identidad asociado.")
+        if not auth_obj.activo:
+            cache.delete(f"sso_ticket:{ticket}")
+            self.registrar_cierre_sesion(
+                registro=registro_real,
+                audit_data={},
+                close_reason="FORCED_TERMINATION",
+                token_revoked=True,
+            )
+        return registro_real
     
     def validar_solicitud_sso(self, client_id: str, redirect_uri: str):
         """

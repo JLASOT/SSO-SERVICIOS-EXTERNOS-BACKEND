@@ -32,29 +32,13 @@ class GuardAutenticacion:
             raise GraphQLError("No autenticado. Proporciona un token válido.")
         
         try:
-            # 1. Decodificar Token
-            # Mantenemos tu lógica de decodificación actual
-            # decoded = jwt.decode(
-            #     token, 
-            #     options={
-            #         "verify_signature": False, 
-            #         "verify_exp": False
-            #     }
-            # )
-            
-            # datos_usuario = DecodificadorJWT.extraer_datos_usuario(decoded)
 
-            # Decodificamos el token
             token_decodificado = DecodificadorJWT.decodificar_token(token)
             
-            # Extraemos datos del usuario
             datos_usuario = DecodificadorJWT.extraer_datos_usuario(token_decodificado)
             
-            # 2. Crear objeto de usuario en memoria (Stateless)
-            # Ya NO llamamos a IdentidadService.sincronizar_sesion porque la tabla no existe
             usuario_obj = UsuarioExterno.desde_dict(datos_usuario)
             
-            # 3. Guardar en contexto e inyectar en request para decoradores
             info.context.usuario = datos_usuario
             info.context.request.user = usuario_obj
             

@@ -72,6 +72,10 @@ class DecodificadorJWT:
         roles = usuario.get('roles', [])
         cargo_principal = roles[0].get('nombre', 'Funcionario') if roles else 'Funcionario'
 
+        profile_picture = usuario.get('profile_picture')
+        profile_picture_url = profile_picture.get('url') if isinstance(profile_picture, dict) else None
+
+
         return {
             'id_usuario': token_decodificado.get('user_id'),
             'nombre_usuario': usuario.get('username'),
@@ -82,6 +86,8 @@ class DecodificadorJWT:
             'unidad_codigo': usuario.get('codigo_unidad'),
             'cargo': cargo_principal,
             'permisos': DecodificadorJWT._extraer_permisos(usuario),
+            'device_hash': token_decodificado.get('device_hash', None),  # <-- agrega esto
+            'profile_picture_url': profile_picture_url,
         }
 
     @staticmethod

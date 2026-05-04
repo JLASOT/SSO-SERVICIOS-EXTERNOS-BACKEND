@@ -33,11 +33,9 @@ class GuardPermisos:
         if not usuario.is_authenticated:
             raise GraphQLError("Usuario no autenticado.")
 
-        # Optimización: Si es superuser, pasa directo sin iterar
         if usuario.is_superuser:
             return True
         
-        # Iteramos usando el mecanismo nativo
         for permiso in permisos_requeridos:
             if usuario.has_perm(permiso):
                 return True
@@ -56,7 +54,6 @@ class GuardPermisos:
         if usuario.is_superuser:
             return True
 
-        # Verificamos que tenga TODOS
         for permiso in permisos_requeridos:
             if not usuario.has_perm(permiso):
                 raise GraphQLError(f"Permiso denegado. Falta el permiso: {permiso}")

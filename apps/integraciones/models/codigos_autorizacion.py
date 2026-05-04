@@ -7,7 +7,7 @@ import uuid
 class CodigoAutorizacion(models.Model):
     id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
     codigo = models.CharField(max_length=64, unique=True, db_index=True)
-    registro_estudiante = models.CharField(max_length=20)
+    registro_estudiante_hash = models.CharField(max_length=64, db_index=True)
     
 
     cliente = models.ForeignKey('ClienteRemoto', on_delete=models.CASCADE)
@@ -26,7 +26,7 @@ class CodigoAutorizacion(models.Model):
         verbose_name_plural = 'Códigos de Autorización'
 
     def __str__(self):
-        return f"{self.codigo} - {self.registro_estudiante}"
+        return f"{self.codigo} - {self.registro_estudiante_hash[:12]}"
 
     @property
     def es_valido(self):

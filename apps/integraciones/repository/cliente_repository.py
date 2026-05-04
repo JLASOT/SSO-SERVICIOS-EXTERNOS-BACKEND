@@ -2,7 +2,14 @@ from datetime import timedelta
 from django.utils import timezone
 from ..models.clientes_remotos import ClienteRemoto
 from ..models.codigos_autorizacion import CodigoAutorizacion
+from apps.auditoria.security import hmac_student_id
 class ClienteRepository:
+    def obtener_por_api_key(self, api_key: str):
+        """Busca un cliente activo por API key."""
+        try:
+            return ClienteRemoto.objects.get(api_key=api_key, activo=True)
+        except ClienteRemoto.DoesNotExist:
+            return None
 
     def obtener_por_id(self, cliente_id: str):
         """Uso administrativo: Trae el cliente sin importar si está activo o no."""
@@ -14,7 +21,7 @@ class ClienteRepository:
     def crear_codigo(self, cliente, registro, codigo, minutos_validez=1, usos=1):
         return CodigoAutorizacion.objects.create(
             cliente=cliente,
-            registro_estudiante=registro,
+            registro_estudiante_hash=hmac_student_id(registro),
             codigo=codigo,
             usos_permitidos=usos,
             expira_en=timezone.now() + timedelta(minutes=minutos_validez)
@@ -33,7 +40,7 @@ class ClienteRepository:
         """
         return CodigoAutorizacion.objects.filter(
             cliente=cliente,
-            registro_estudiante=registro,
+            registro_estudiante_hash=hmac_student_id(registro),
             activo=True,
             expira_en__gt=timezone.now()
         ).first()

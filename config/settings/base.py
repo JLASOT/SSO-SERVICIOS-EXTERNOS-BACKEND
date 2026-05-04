@@ -2,6 +2,7 @@
 import os
 from pathlib import Path
 from corsheaders.defaults import default_headers
+from celery.schedules import crontab
 
 # BASE_DIR ahora apunta a la raíz: backend-template-django-strawberry
 BASE_DIR = Path(__file__).resolve().parent.parent.parent
@@ -18,8 +19,10 @@ SECRET_KEY = os.getenv("DJANGO_SECRET_KEY")
 if not SECRET_KEY:
     raise ValueError("¡ERROR CRÍTICO! SECRET_KEY no está configurada en el entorno.")
 
-allowed_hosts_env = os.getenv("ALLOWED_HOSTS", "*")
+allowed_hosts_env = os.getenv("ALLOWED_HOSTS", "localhost,127.0.0.1")
 ALLOWED_HOSTS = [host.strip() for host in allowed_hosts_env.split(",") if host.strip()]
+STUDENT_HASH_SECRET = os.getenv("STUDENT_HASH_SECRET", SECRET_KEY)
+AUDIT_SEAL_SECRET = os.getenv("AUDIT_SEAL_SECRET", SECRET_KEY)
 
 INSTALLED_APPS = [
     "django.contrib.admin",
@@ -180,4 +183,22 @@ CACHES = {
         "BACKEND": "django.core.cache.backends.redis.RedisCache",
         "LOCATION": os.getenv("REDIS_URL", "redis://127.0.0.1:6379/1"),
     }
+}
+
+CELERY_BROKER_URL = os.getenv("CELERY_BROKER_URL", "redis://127.0.0.1:6379/2")
+CELERY_RESULT_BACKEND = os.getenv("CELERY_RESULT_BACKEND", CELERY_BROKER_URL)
+CELERY_TIMEZONE = TIME_ZONE
+CELERY_BEAT_SCHEDULE = {
+    "auditoria-verificar-cumplimiento-logs-diario": {
+        "task": "auditoria.verificar_cumplimiento_logs_diario",
+        "schedule": crontab(hour=2, minute=0),
+    },
+    "auditoria-generar-sello-logs-diario": {
+        "task": "auditoria.generar_sello_logs_diario",
+        "schedule": crontab(hour=2, minute=10),
+    },
+    "auditoria-generar-reporte-logs-mensual": {
+        "task": "auditoria.generar_reporte_logs_mensual",
+        "schedule": crontab(day_of_month=1, hour=3, minute=0),
+    },
 }
