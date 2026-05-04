@@ -1,0 +1,60 @@
+# --- 1. Core de Django y Base de Datos ---
+Django==6.0
+psycopg2-binary==2.9.11
+python-dotenv==1.2.1
+sqlparse==0.5.5
+asgiref==3.11.1
+
+# --- 2. Servidor ASGI (Reemplazo de Gunicorn para alto rendimiento) ---
+uvicorn[standard]==0.34.0
+
+# --- 3. GraphQL (Strawberry) ---
+strawberry-graphql==0.287.3
+strawberry-graphql-django==0.70.1
+graphql-core==3.2.7
+
+# --- 4. Seguridad, Middlewares y Auditoría ---
+django-cors-headers==4.9.0
+django-auditlog==3.0.0
+django-axes==6.5.1
+PyJWT==2.11.0
+cryptography==46.0.5
+
+# --- 5. Cache, Celery y Rate Limit ---
+redis==7.1.1
+django-redis==5.4.0
+celery==5.6.2
+kombu==5.6.2
+amqp==5.3.1
+billiard==4.2.4
+vine==5.1.0
+
+# --- 6. AWS / MinIO (Almacenamiento) ---
+boto3==1.42.40
+botocore==1.42.40
+django-storages==1.14.6
+s3transfer==0.16.0
+
+# --- 7. Utilidades Varias ---
+requests==2.32.5
+python-magic==0.4.27
+python-dateutil==2.9.0.post0
+colorama==0.4.6
+reportlab==4.4.10
+pybreaker==1.4.1
+pika==1.3.2
+
+# --- 8. Testing ---
+pytest==9.0.3
+pytest-django==4.12.0
+pytest-mock==3.15.1
+
+# --- 2. Servidor ASGI
+uvicorn==0.34.0
+# httptools==0.6.4
+# uvloop==0.21.0
+httptools==0.6.4 ; platform_system != "Windows"
+uvloop==0.21.0 ; platform_system != "Windows"
+
+
+websockets==14.1

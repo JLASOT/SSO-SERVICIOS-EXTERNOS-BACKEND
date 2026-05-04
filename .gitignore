@@ -1,0 +1,5 @@
+# .gitignore — agregar estas líneas
+.env
+logs/
+*.log
+venv
