@@ -21,7 +21,8 @@ if not SECRET_KEY:
 
 allowed_hosts_env = os.getenv("ALLOWED_HOSTS", "localhost,127.0.0.1")
 ALLOWED_HOSTS = [host.strip() for host in allowed_hosts_env.split(",") if host.strip()]
-STUDENT_HASH_SECRET = os.getenv("STUDENT_HASH_SECRET", SECRET_KEY)
+# STUDENT_HASH_SECRET = os.getenv("STUDENT_HASH_SECRET", SECRET_KEY)
+USER_HASH_SECRET = os.getenv("USER_HASH_SECRET", SECRET_KEY)
 AUDIT_SEAL_SECRET = os.getenv("AUDIT_SEAL_SECRET", SECRET_KEY)
 
 INSTALLED_APPS = [
@@ -98,7 +99,7 @@ MEDIA_URL = "/media/"
 MEDIA_ROOT = BASE_DIR / "media"
 
 CORS_ALLOW_CREDENTIALS = True
-CORS_ALLOW_HEADERS = list(default_headers) + ["apollo-require-preflight"]
+CORS_ALLOW_HEADERS = list(default_headers) + ["apollo-require-preflight", "x-correlation-id",]
 
 cors_env = os.getenv("CORS_ALLOWED_ORIGINS", "http://localhost:5173,http://127.0.0.1:5173")
 CORS_ALLOWED_ORIGINS = [origin.strip() for origin in cors_env.split(",") if origin.strip()]

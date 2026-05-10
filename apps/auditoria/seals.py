@@ -1,13 +1,18 @@
+import uuid
+
 import gzip
 import hashlib
 import hmac
 import json
 from datetime import date, datetime, time, timedelta
 from pathlib import Path
+from apps.auditoria.utils import registrar_acceso_logs
 
 from django.conf import settings
 from django.forms.models import model_to_dict
 from django.utils import timezone
+
+from django.core.serializers.json import DjangoJSONEncoder
 
 from apps.auditoria.models import LogAuditoria
 
@@ -54,7 +59,8 @@ def generate_daily_seal(target_date: date | None = None) -> dict:
 
     with gzip.open(jsonl_gz_path, "wt", encoding="utf-8", newline="\n") as gz_file:
         for log in logs:
-            gz_file.write(json.dumps(_to_export_record(log), ensure_ascii=True, sort_keys=True))
+            # gz_file.write(json.dumps(_to_export_record(log), ensure_ascii=True, sort_keys=True))
+            gz_file.write(json.dumps(_to_export_record(log), cls=DjangoJSONEncoder, ensure_ascii=True, sort_keys=True))
             gz_file.write("\n")
 
     jsonl_hash = _sha256_file(jsonl_gz_path)
@@ -130,7 +136,8 @@ def generate_monthly_report(target_period: str | None = None) -> dict:
 
     with gzip.open(jsonl_gz_path, "wt", encoding="utf-8", newline="\n") as gz_file:
         for log in logs:
-            gz_file.write(json.dumps(_to_export_record(log), ensure_ascii=True, sort_keys=True))
+            # gz_file.write(json.dumps(_to_export_record(log), ensure_ascii=True, sort_keys=True))
+            gz_file.write(json.dumps(_to_export_record(log), cls=DjangoJSONEncoder, ensure_ascii=True, sort_keys=True))
             gz_file.write("\n")
 
     file_hash = _sha256_file(jsonl_gz_path)
@@ -148,6 +155,14 @@ def generate_monthly_report(target_period: str | None = None) -> dict:
     }
     manifest_path.write_text(json.dumps(manifest, ensure_ascii=True, indent=2), encoding="utf-8")
 
+    registrar_acceso_logs(
+        correlation_id=uuid.uuid4(),
+        accessor_id="SISTEMA_AUTOMATICO_CELERY", # Quién lo hizo
+        accessor_role="SYSTEM_TASK",             # Qué rol tiene
+        access_purpose="Generación automática de reporte mensual (Cumplimiento Institucional)", 
+        records_accessed=len(logs),              # Cuántos logs extrajo
+        export_format="JSONL.GZ"                 # En qué formato se los llevó
+    )
     return {
         "period": period_label,
         "total_events": len(logs),

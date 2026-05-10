@@ -3,7 +3,7 @@ from typing import Optional
 from .types import ClienteRemotoType, EstudianteExternoType, ClienteSsoType
 from ..services.cliente_service import ClienteService
 from typing import List
-from apps.integraciones.services.mock_informix import MOCK_ESTUDIANTES
+from apps.integraciones.services.mock_informix import MOCK_USUARIOS_INFORMIX
 
 @strawberry.type
 class IntegracionQuery:
@@ -27,7 +27,15 @@ class IntegracionQuery:
         request = info.context.request
         
         auth_header = request.META.get('HTTP_AUTHORIZATION', '')
-        audit_data = getattr(request, 'audit_data', {})
+
+        # audit_data = getattr(request, 'audit_data', {})
+        base_audit = getattr(request, 'audit_data', {})
+        audit_data = {
+            **base_audit,
+            'ip': request.META.get('REMOTE_ADDR'),
+            'user_agent': request.META.get('HTTP_USER_AGENT'),
+            'correlation_id': request.META.get('HTTP_X_CORRELATION_ID') # <--- NUEVO
+        }
         
         service = ClienteService()
         datos = service.ejecutar_consulta_segura(auth_header, codigo_autorizacion, audit_data)
@@ -56,13 +64,13 @@ class IntegracionQuery:
             limite_peticiones=cliente.limite_peticiones_hora,
             activo=cliente.activo,
             fecha_creacion=cliente.creado_en,
-            configuracion_retorno=cliente.configuracion_retorno # 🚨 Mandamos los permisos
+            configuracion_retorno=cliente.configuracion_retorno 
         )
     
     @strawberry.field(description="Valida si el estudiante existe en Informix (Simulado)")
-    def validar_estudiante_informix(self, registro: str, password: str) -> str:
+    def validar_estudiante_informix(self, identificador: str, password: str) -> str:
         
-        estudiante = MOCK_ESTUDIANTES.get(registro)
+        estudiante = MOCK_USUARIOS_INFORMIX.get(identificador)
         
         if not estudiante or estudiante["password"] != password:
             raise Exception("Registro o contraseña incorrectos.")

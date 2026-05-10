@@ -41,15 +41,25 @@ class ClienteRemotoType:
     @strawberry.field
     def contactos(self) -> List[ContactoExternoType]:
         return self.contactos.all()
-    
+
 @strawberry.type
 class EstudianteExternoType:
-    registro: Optional[str] = None
+    # 🛡️ Los nombres deben ser IDÉNTICOS a las llaves del Mock de Informix
+    numero_registro: Optional[str] = None
     nombre: Optional[str] = None
-    carrera: Optional[str] = None
+    apellido: Optional[str] = None
+    carnet_identidad: Optional[str] = None
+    estado_academico: Optional[str] = None
+    fecha_nacimiento: Optional[str] = None
+    direccion: Optional[str] = None
+    sexo: Optional[str] = None
+    carrera_id: Optional[str] = None
+    facultad_id: Optional[str] = None
+    plan_carrera: Optional[str] = None
     email: Optional[str] = None
+    celular: Optional[str] = None
+    
     promedio: Optional[str] = None
-
 
 @strawberry.type
 class ClienteSsoType:

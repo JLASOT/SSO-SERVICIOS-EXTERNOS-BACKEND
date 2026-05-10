@@ -7,7 +7,8 @@ import uuid
 class CodigoAutorizacion(models.Model):
     id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
     codigo = models.CharField(max_length=64, unique=True, db_index=True)
-    registro_estudiante_hash = models.CharField(max_length=64, db_index=True)
+    # registro_estudiante_hash = models.CharField(max_length=64, db_index=True)
+    usuario_hash = models.CharField(max_length=64, db_index=True)
     
 
     cliente = models.ForeignKey('ClienteRemoto', on_delete=models.CASCADE)
