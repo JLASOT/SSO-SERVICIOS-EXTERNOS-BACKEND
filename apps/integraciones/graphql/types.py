@@ -15,7 +15,6 @@ class ContactoExternoType:
     def email(self, root, info) -> Optional[str]:
         cliente = root.cliente_remoto 
         config = cliente.configuracion_retorno.get("campos", [])
-
         if "email" in config:
             return root.email
         return None
@@ -24,7 +23,6 @@ class ContactoExternoType:
     def telefono(self, root, info) -> Optional[str]:
         cliente = root.cliente_remoto
         config = cliente.configuracion_retorno.get("campos", [])
-
         if "telefono" in config:
             return root.telefono
         return None
@@ -44,7 +42,6 @@ class ClienteRemotoType:
 
 @strawberry.type
 class EstudianteExternoType:
-    # 🛡️ Los nombres deben ser IDÉNTICOS a las llaves del Mock de Informix
     numero_registro: Optional[str] = None
     nombre: Optional[str] = None
     apellido: Optional[str] = None
@@ -58,7 +55,6 @@ class EstudianteExternoType:
     plan_carrera: Optional[str] = None
     email: Optional[str] = None
     celular: Optional[str] = None
-    
     promedio: Optional[str] = None
 
 @strawberry.type
@@ -75,3 +71,4 @@ class ClienteSsoType:
     configuracion_retorno: strawberry.scalars.JSON
     expira_en: Optional[datetime] = None
     descripcion: Optional[str] = None
+    requiere_vinculacion_unica: bool

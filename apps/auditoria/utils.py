@@ -11,7 +11,7 @@ CAMPOS_SENSIBLES = {
     'password', 'contrasena', 'contrasenia',
     'token', 'access_token', 'refresh_token',
     'secret', 'pin', 'cvv', 'cvc',
-    'numero_ci', 'ci', 'carnet',          # Datos personales Bolivia
+    'numero_ci', 'ci', 'carnet',         
     'cuenta_bancaria', 'numero_cuenta',
     'telefono', 'celular',
 }
@@ -41,35 +41,74 @@ def sanitizar_variables(variables: Optional[dict]) -> Optional[dict]:
             resultado[clave] = valor
     return resultado
 
+OPERACIONES_PUBLICAS = {
+    'infosolicitudsso',             # Carga inicial del login
+    'autenticaridentidad',          # El intento de poner la clave
+    'generarcodigosso',             # Obtener el ticket
+    'introspectionsquery'           # Consultas técnicas de herramientas
+}
 
+# def evaluar_nivel_riesgo(operacion: str, hora: int, usuario_autenticado: bool) -> int:
+#     """
+#     Retorna nivel de riesgo:
+#     1 = Informativo
+#     2 = Advertencia
+#     3 = Crítico
+#     """
+#     operacion_lower = operacion.lower() if operacion else ''
+
+#     # Crítico: operaciones destructivas
+#     if any(op in operacion_lower for op in OPERACIONES_CRITICAS):
+#         return 3
+
+#     # # Crítico: acceso sin autenticación
+#     # if not usuario_autenticado:
+#     #     return 3
+#     # B. Lógica para el Login (Usuarios Anónimos)
+#     if not usuario_autenticado:
+#         # ✅ SI ES PÚBLICA: Nivel 1 (Informativo, no pide campos extra)
+#         if operacion_lower in OPERACIONES_PUBLICAS:
+#             return 1
+        
+#         # ❌ SI NO ES PÚBLICA: Nivel 3 (Alguien intenta entrar a la fuerza)
+#         return 3
+
+#     # Advertencia: fuera de horario laboral
+#     if hora not in HORARIO_LABORAL:
+#         return 2
+
+#     # Advertencia: mutations fuera de lo normal
+#     if 'mutation' in operacion_lower or 'crear' in operacion_lower or 'actualizar' in operacion_lower:
+#         return 2
+
+#     return 1
+
+# Basado estrictamente en la Sección 3 del Manual
 def evaluar_nivel_riesgo(operacion: str, hora: int, usuario_autenticado: bool) -> int:
     """
-    Retorna nivel de riesgo:
-    1 = Informativo
-    2 = Advertencia
-    3 = Crítico
+    Retorna nivel de riesgo según el manual y el contexto horario.
     """
     operacion_lower = operacion.lower() if operacion else ''
 
-    # Crítico: operaciones destructivas
+    # 1. Crítico: Operaciones destructivas
     if any(op in operacion_lower for op in OPERACIONES_CRITICAS):
         return 3
 
-    # Crítico: acceso sin autenticación
+    # 2. Manejo de Usuarios Anónimos (Sección 3.1 y 3.2)
     if not usuario_autenticado:
-        return 3
+        if operacion_lower in OPERACIONES_PUBLICAS:
+            return 1  # Riesgo bajo para el flujo normal de login
+        return 3      # Riesgo crítico para intentos de acceso no autorizados
 
-    # Advertencia: fuera de horario laboral
+    # 3. Usuarios Autenticados - Riesgo por Horario (Sección de seguridad adicional)
     if hora not in HORARIO_LABORAL:
-        return 2
+        return 2  # Advertencia por actividad fuera de oficina
 
-    # Advertencia: mutations fuera de lo normal
-    if 'mutation' in operacion_lower or 'crear' in operacion_lower or 'actualizar' in operacion_lower:
+    # 4. Advertencia por mutaciones de administración
+    if 'mutation' in operacion_lower or 'actualizar' in operacion_lower:
         return 2
 
     return 1
-
-
 def manejar_bloqueo_axes(request, *args, **kwargs):
     """Callback de django-axes cuando bloquea una IP"""
     from apps.auditoria.models import LogAuditoria, NivelRiesgo, CategoriaEvento
@@ -77,12 +116,15 @@ def manejar_bloqueo_axes(request, *args, **kwargs):
     raw_ip = request.META.get('HTTP_X_FORWARDED_FOR', request.META.get('REMOTE_ADDR', ''))
     ip = anonymize_ip(raw_ip)
 
+    origen_peticion = request.META.get('HTTP_ORIGIN', 'Desconocido')
+
     LogAuditoria.objects.create(
         ip_origen=ip,
         user_agent=request.META.get('HTTP_USER_AGENT', ''),
         url_referencia=request.META.get('HTTP_REFERER', ''),
         source_origin=request.META.get('HTTP_ORIGIN', ''),
-        expected_origin='',
+        # expected_origin='',
+        expected_origin=origen_peticion if origen_peticion != 'Desconocido' else 'http://localhost:5173',
         raw_payload_hash=stable_payload_hash({"ip": ip, "path": request.path}),
         operacion_nombre='BLOQUEO_IP_FUERZA_BRUTA',
         event_type='EVT-04',

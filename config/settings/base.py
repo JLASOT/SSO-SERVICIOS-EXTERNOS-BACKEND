@@ -3,6 +3,7 @@ import os
 from pathlib import Path
 from corsheaders.defaults import default_headers
 from celery.schedules import crontab
+from datetime import timedelta
 
 # BASE_DIR ahora apunta a la raíz: backend-template-django-strawberry
 BASE_DIR = Path(__file__).resolve().parent.parent.parent
@@ -41,7 +42,7 @@ INSTALLED_APPS = [
     "axes",
     # Apps de Auditoría
     "apps.auditoria",
-    "apps.graphql_api",
+    # "apps.graphql_api",
     'apps.integraciones',
 ]
 
@@ -123,8 +124,12 @@ IFRAME_DOMINIOS_AUTORIZADOS = [dominio.strip() for dominio in iframe_env.split("
 
 # ─── Configuración de django-axes (bloqueo de fuerza bruta) ───────
 AXES_FAILURE_LIMIT = int(os.getenv("AXES_FAILURE_LIMIT", 5))
+minutos_bloqueo = int(os.getenv("AXES_COOLOFF_TIME_MINUTES", 5)) # 5 Minutos
 AXES_COOLOFF_TIME = int(os.getenv("AXES_COOLOFF_TIME", 1))
 AXES_LOCKOUT_CALLABLE = 'apps.auditoria.utils.manejar_bloqueo_axes'
+# Bloqueamos por IP para proteger la red
+AXES_LOCKOUT_PARAMETERS = ["ip_address"]
+
 AUTHENTICATION_BACKENDS = [
     'axes.backends.AxesStandaloneBackend',
     'django.contrib.auth.backends.ModelBackend',

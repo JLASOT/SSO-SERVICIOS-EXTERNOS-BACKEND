@@ -24,7 +24,9 @@ from strawberry.extensions import QueryDepthLimiter, MaxTokensLimiter
 from apps.integraciones.graphql.queries import IntegracionQuery
 from apps.integraciones.graphql.mutations import IntegracionMutation
 # Importa aquí tu extensión de auditoría
-from apps.graphql_api.extensions import AuditoriaExtension # Mueve este archivo a core/ o shared/ si borras graphql_api
+# from apps.graphql_api.extensions import AuditoriaExtension # Mueve este archivo a core/ o shared/ si borras graphql_api
+
+from .extensions import AuditoriaExtension
 
 @strawberry.type
 class Query(IntegracionQuery):

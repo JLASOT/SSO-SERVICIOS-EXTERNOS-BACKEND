@@ -27,7 +27,8 @@ class CodigoAutorizacion(models.Model):
         verbose_name_plural = 'Códigos de Autorización'
 
     def __str__(self):
-        return f"{self.codigo} - {self.registro_estudiante_hash[:12]}"
+        # return f"{self.codigo} - {self.registro_estudiante_hash[:12]}"
+        return f"{self.codigo} - {self.usuario_hash[:12]}"
 
     @property
     def es_valido(self):

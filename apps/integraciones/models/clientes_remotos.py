@@ -10,7 +10,10 @@ def calcular_expiracion_segura():
 
 class ClienteRemoto(models.Model):
     id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
-    nombre = models.CharField(max_length=100)
+    # nombre = models.CharField(max_length=100)
+    nombre = models.CharField(max_length=100, unique=True, error_messages={
+        'unique': "Ya existe un sistema registrado con este nombre exacto."
+    })
     descripcion = models.TextField(blank=True, null=True)
     api_key = models.CharField(max_length=255, unique=True)
     urls_devolucion_llamada = models.JSONField()
@@ -24,6 +27,12 @@ class ClienteRemoto(models.Model):
         default=calcular_expiracion_segura,
         help_text="Se asignan 30 días de vigencia por seguridad. Modificable si es necesario."
     )
+
+    requiere_vinculacion_unica = models.BooleanField(
+        default=False, 
+        help_text="Si es True, el usuario solo podrá hacer SSO una vez en la historia para este sistema."
+    )
+
     creado_en = models.DateTimeField(auto_now_add=True)
     modificado_en = models.DateTimeField(auto_now=True)
 
@@ -60,4 +69,20 @@ class ContactoExterno(models.Model):
 
     def __str__(self):
         return f"{self.nombre} ({self.cliente_remoto.nombre})"
+    
+class VinculoSsoUsuario(models.Model):
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    cliente = models.ForeignKey(ClienteRemoto, on_delete=models.CASCADE, related_name='vinculos_usuarios')
+    usuario_hash = models.CharField(max_length=64, db_index=True)
+    fecha_vinculacion = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        db_table = 'vinculos_sso_usuarios'
+        verbose_name = 'Vínculo SSO de Usuario'
+        verbose_name_plural = 'Vínculos SSO de Usuarios'
+        # Esto asegura a nivel de base de datos que la FICCT nunca tenga 2 veces al mismo Juan
+        unique_together = ('cliente', 'usuario_hash')
+
+    def __str__(self):
+        return f"Vínculo: {self.cliente.nombre} - UserHash: {self.usuario_hash[:12]}"
     

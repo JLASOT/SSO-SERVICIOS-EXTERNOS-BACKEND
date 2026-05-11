@@ -34,7 +34,7 @@ MOCK_USUARIOS_INFORMIX = {
         "sexo": "F",
         "carrera_id": "187",
         "facultad_id": "10",
-        "plan_carrera": "187-4, 187-3", # Ejemplo de la imagen
+        "plan_carrera": "187-4, 187-3",
         "email": "maria.gomez@uagrm.edu.bo",
         "celular": "71122334"
     },
