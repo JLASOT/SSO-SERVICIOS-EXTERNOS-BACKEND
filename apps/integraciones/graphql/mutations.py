@@ -6,6 +6,8 @@ from graphql import GraphQLError
 from ..services.cliente_service import ClienteService
 from .inputs import ActualizarClienteInput, AutenticarIdentidadInput, GenerarCodigoInput, CrearClienteInput, RechazarConsentimientoInput
 from .types import ClienteSsoType
+from apps.integraciones.services.turnstile_service import TurnstileService
+
 
 @strawberry.type
 class SsoAuthMutations:
@@ -13,6 +15,17 @@ class SsoAuthMutations:
     @strawberry.mutation(description="[OAuth2] Fase 1: Verifica credenciales y devuelve un Consent Token.")
     def autenticar_identidad_institucional(self, info: Info, input: AutenticarIdentidadInput) -> str:
         try:
+            
+            request = info.context["request"]
+            ip = request.META.get("REMOTE_ADDR", "")
+
+            # ① Validación Turnstile ANTES de cualquier lógica de negocio
+            TurnstileService().verificar_token(
+                token=input.cf_turnstile_response,
+                ip_remota=ip
+            )
+
+
             # 🛡️ Desglosamos el input para que encaje con la firma del Servicio
             return ClienteService().autenticar_identidad_local(
                 client_id=input.client_id,

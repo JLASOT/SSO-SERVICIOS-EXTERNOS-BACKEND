@@ -130,6 +130,9 @@ AXES_LOCKOUT_CALLABLE = 'apps.auditoria.utils.manejar_bloqueo_axes'
 # Bloqueamos por IP para proteger la red
 AXES_LOCKOUT_PARAMETERS = ["ip_address"]
 
+# base.py — añadir junto a las otras variables de seguridad
+TURNSTILE_SECRET_KEY = os.getenv("TURNSTILE_SECRET_KEY", "")
+
 AUTHENTICATION_BACKENDS = [
     'axes.backends.AxesStandaloneBackend',
     'django.contrib.auth.backends.ModelBackend',

@@ -11,6 +11,9 @@ class AutenticarIdentidadInput:
     redirect_uri: str = strawberry.field(description="URL de retorno")
     identificador: str = strawberry.field(description="Registro o C.I.")
     password: str = strawberry.field(description="Contraseña institucional")
+    cf_turnstile_response: str = strawberry.field(
+        description="Token de verificación Cloudflare Turnstile"
+    )
 
 @strawberry.input(description="Paso 2: Datos para solicitar el código tras dar consentimiento")
 class GenerarCodigoInput:
