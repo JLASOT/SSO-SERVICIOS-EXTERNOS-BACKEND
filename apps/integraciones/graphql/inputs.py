@@ -51,3 +51,8 @@ class ActualizarClienteInput:
     configuracion_retorno: Optional[JSON] = None
     expira_en: Optional[str] = None
     requiere_vinculacion_unica: Optional[bool] = None
+
+@strawberry.input(description="Datos para notificar el rechazo del consentimiento")
+class RechazarConsentimientoInput:
+    client_id: str = strawberry.field(description="UUID del sistema solicitante")
+    consent_token: str = strawberry.field(description="Token temporal de la sesión actual")

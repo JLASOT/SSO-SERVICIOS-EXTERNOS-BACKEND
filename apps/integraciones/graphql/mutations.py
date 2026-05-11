@@ -4,7 +4,7 @@ from strawberry.types import Info
 from graphql import GraphQLError
 
 from ..services.cliente_service import ClienteService
-from .inputs import ActualizarClienteInput, AutenticarIdentidadInput, GenerarCodigoInput, CrearClienteInput
+from .inputs import ActualizarClienteInput, AutenticarIdentidadInput, GenerarCodigoInput, CrearClienteInput, RechazarConsentimientoInput
 from .types import ClienteSsoType
 
 @strawberry.type
@@ -67,6 +67,17 @@ class SsoAdminMutations:
         try:
             return ClienteService().regenerar_api_key(
                 cliente_id=cliente_id, 
+                request=info.context["request"]
+            )
+        except Exception as e:
+            raise GraphQLError(str(e))
+        
+    @strawberry.mutation(description="[OAuth2] Registra que el usuario rechazó compartir sus datos")
+    def rechazar_consentimiento_sso(self, info: Info, input: RechazarConsentimientoInput) -> bool:
+        try:
+            return ClienteService().rechazar_autorizacion(
+                client_id=input.client_id,
+                consent_token=input.consent_token,
                 request=info.context["request"]
             )
         except Exception as e:

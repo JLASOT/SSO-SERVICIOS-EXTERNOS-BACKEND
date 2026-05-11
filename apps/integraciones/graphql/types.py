@@ -1,6 +1,7 @@
 
 import strawberry
 from typing import List, Optional
+from strawberry.scalars import JSON
 import uuid
 from datetime import datetime
 
@@ -72,3 +73,10 @@ class ClienteSsoType:
     expira_en: Optional[datetime] = None
     descripcion: Optional[str] = None
     requiere_vinculacion_unica: bool
+
+
+@strawberry.type
+class UsuarioExternoDinamicoType:
+    datos_autorizados: JSON = strawberry.field(
+        description="Paquete JSON dinámico que contiene estrictamente los campos autorizados por el usuario y el sistema."
+    )

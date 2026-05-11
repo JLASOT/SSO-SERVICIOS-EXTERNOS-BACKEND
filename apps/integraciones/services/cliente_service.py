@@ -186,7 +186,7 @@ class ClienteService:
         cache.set(f"sso_consent:{consent_token}", identificador_usuario, timeout=300) 
         return consent_token
     
-    def generar_ticket_autorizacion(self, client_id: str, consent_token: str, request=None) -> str:
+    def generar_ticket_autorizacion(self, client_id: str, consent_token: str, campos_aprobados: list = None, request=None) -> str:
         audit_data = self._extraer_auditoria(request)
         identificador_usuario = cache.get(f"sso_consent:{consent_token}")
         
@@ -195,6 +195,16 @@ class ClienteService:
             
         cache.delete(f"sso_consent:{consent_token}")
         cliente = self.repository.obtener_activo_por_id(client_id)
+        if not campos_aprobados:
+            usuario_db = MOCK_USUARIOS_INFORMIX.get(identificador_usuario, {})
+            rol_actual = usuario_db.get("rol", "estudiante") # Por defecto estudiante
+
+            # config = cliente.configuracion_retorno or {}
+            # # Por defecto asumimos el rol 'estudiante', puedes hacerlo dinámico luego
+            # campos_aprobados = config.get("estudiante", [])
+            config = cliente.configuracion_retorno or {}
+            campos_aprobados = config.get(rol_actual, [])
+
         if not cliente:
             raise Exception("El sistema solicitante está inactivo o no existe.")
 
@@ -208,6 +218,7 @@ class ClienteService:
             identificador_usuario=identificador_usuario, 
             codigo=ticket, 
             minutos_validez=5, 
+            scopes=campos_aprobados,
             usos=1
         )
         
@@ -360,14 +371,38 @@ class ClienteService:
 
         return True, peticiones_actuales + 1
 
-    def simular_consulta_informix(self, cliente, identificador_usuario: str, rol_usuario: str = "estudiante"):
+    # def simular_consulta_informix(self, cliente, identificador_usuario: str, rol_usuario: str = "estudiante"):
+    #     usuario_db = MOCK_USUARIOS_INFORMIX.get(identificador_usuario)
+    #     if not usuario_db:
+    #         return {} 
+            
+
+    #     config = cliente.configuracion_retorno or {}
+    #     campos_permitidos = config.get(rol_usuario, [])
+        
+    #     return {campo: usuario_db[campo] for campo in campos_permitidos if campo in usuario_db}
+    def simular_consulta_informix(self, cliente, identificador_usuario: str, ticket: str = None):
         usuario_db = MOCK_USUARIOS_INFORMIX.get(identificador_usuario)
         if not usuario_db:
             return {} 
 
-        config = cliente.configuracion_retorno or {}
-        campos_permitidos = config.get(rol_usuario, [])
+        # 🛡️ Lógica de Seguridad Granular
+        # Buscamos el ticket en la BD para ver qué permisos reales tiene
+        auth_obj = self.repository.obtener_codigo_valido(ticket)
         
+        if auth_obj and auth_obj.scopes_aprobados:
+            # Usamos lo que el USUARIO permitió (Grano Fino)
+            campos_permitidos = auth_obj.scopes_aprobados
+        else:
+            # Fallback: Si no hay scopes en el ticket, usamos la config del cliente (Opcional)
+            # config = cliente.configuracion_retorno or {}
+            # campos_permitidos = config.get("estudiante", [])
+            # 2. Fallback de seguridad: Configuración del cliente según el rol
+            config = cliente.configuracion_retorno or {}
+            rol_actual = usuario_db.get("rol", "estudiante")
+            campos_permitidos = config.get(rol_actual, [])
+        
+        # Filtro de salida seguro (Allowlist)
         return {campo: usuario_db[campo] for campo in campos_permitidos if campo in usuario_db}
 
     # --- LÓGICA ADMINISTRATIVA ---
@@ -672,3 +707,37 @@ class ClienteService:
         )
         if request:
             request._auditoria_ya_registrada = True
+
+    def rechazar_autorizacion(self, client_id: str, consent_token: str, request=None) -> bool:
+        audit_data = self._extraer_auditoria(request)
+        identificador_usuario = cache.get(f"sso_consent:{consent_token}")
+        
+        # Revocación activa del token (Exigencia del EVT-05)
+        if identificador_usuario:
+            cache.delete(f"sso_consent:{consent_token}")
+
+        user_id_hash = hmac_user_id(identificador_usuario) if identificador_usuario else "0000000000000000000000000000000000000000000000000000000000000000"
+        
+        # ⚖️ CUMPLIMIENTO ESTRICTO DE SECCIÓN 3.5 (EVT-05)
+        LogAuditoria.objects.create(
+            ip_origen=anonymize_ip(audit_data.get("ip", "0.0.0.0")),
+            correlation_id=audit_data.get("correlation_id") or uuid.uuid4(),
+            user_agent=audit_data.get("user_agent", ""),
+            origin_header=audit_data.get("origin", ""),
+            session_id=audit_data.get("session_id") or "API_SIN_SESION",
+            operacion_nombre="SESSION_END", 
+            event_type="EVT-05", 
+            categoria=CategoriaEvento.AUTH,
+            nivel_riesgo=NivelRiesgo.INFO,
+            user_id_hash=user_id_hash,
+            # Campos específicos del EVT-05 según tu tabla:
+            session_duration_seconds=0, # Si tienes cómo medirlo desde el EVT-01, lo pasas aquí
+            close_reason="USER_LOGOUT", # Enum estricto de tu documento
+            token_revoked=True,         # Obligatorio porque borramos el consent_token
+            tuvo_error=False
+        )
+
+        if request:
+            request._auditoria_ya_registrada = True
+
+        return True

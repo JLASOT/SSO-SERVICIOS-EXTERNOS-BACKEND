@@ -56,12 +56,13 @@ class ClienteRepository:
             telefono=telefono
         )
 
-    def crear_codigo(self, cliente, identificador_usuario, codigo, minutos_validez=1, usos=1):
+    def crear_codigo(self, cliente, identificador_usuario, codigo, minutos_validez=1, usos=1, scopes=None):
         return CodigoAutorizacion.objects.create(
             cliente=cliente,
             usuario_hash=hmac_user_id(identificador_usuario),
             codigo=codigo,
             usos_permitidos=usos,
+            scopes_aprobados=scopes or [],
             expira_en=timezone.now() + timedelta(minutes=minutos_validez)
         )
 

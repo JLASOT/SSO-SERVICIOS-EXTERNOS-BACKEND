@@ -9,7 +9,11 @@ class CodigoAutorizacion(models.Model):
     codigo = models.CharField(max_length=64, unique=True, db_index=True)
     # registro_estudiante_hash = models.CharField(max_length=64, db_index=True)
     usuario_hash = models.CharField(max_length=64, db_index=True)
-    
+
+    scopes_aprobados = models.JSONField(
+        default=list, 
+        help_text="Lista de campos (scopes) que el usuario autorizó explícitamente."
+    )
 
     cliente = models.ForeignKey('ClienteRemoto', on_delete=models.CASCADE)
     
@@ -18,6 +22,7 @@ class CodigoAutorizacion(models.Model):
     
     expira_en = models.DateTimeField()
     activo = models.BooleanField(default=True)
+    
     
     creado_en = models.DateTimeField(auto_now_add=True)
 
