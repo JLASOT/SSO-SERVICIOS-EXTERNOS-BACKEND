@@ -4,7 +4,6 @@ Servicio centralizado para registrar actividad en la bitácora.
 
 Responsabilidades:
   - Extraer IP real del cliente (soporta proxies y X-Forwarded-For)
-  - Generar descripciones en lenguaje natural a partir del nombre del método
   - Determinar si la operación es mutación o consulta
   - Publicar el evento a RabbitMQ
 """
@@ -14,46 +13,8 @@ from datetime import datetime, timezone
 
 
 # ---------------------------------------------------------------------------
-# Verbos: nombre de método → pasado en lenguaje natural
+# Verbos de escritura — para clasificar tipo: mutacion / consulta
 # ---------------------------------------------------------------------------
-_VERBOS = {
-    'crear': 'Creó', 'create': 'Creó',
-    'agregar': 'Agregó', 'add': 'Agregó',
-    'registrar': 'Registró', 'register': 'Registró',
-    'insertar': 'Insertó', 'insert': 'Insertó',
-    'guardar': 'Guardó', 'save': 'Guardó',
-    'actualizar': 'Actualizó', 'update': 'Actualizó',
-    'editar': 'Editó', 'edit': 'Editó',
-    'modificar': 'Modificó', 'modify': 'Modificó',
-    'eliminar': 'Eliminó', 'delete': 'Eliminó',
-    'borrar': 'Eliminó', 'remove': 'Eliminó',
-    'enviar': 'Envió', 'send': 'Envió',
-    'recibir': 'Recibió', 'receive': 'Recibió',
-    'devolver': 'Devolvió', 'return': 'Devolvió',
-    'aprobar': 'Aprobó', 'approve': 'Aprobó',
-    'rechazar': 'Rechazó', 'reject': 'Rechazó',
-    'finalizar': 'Finalizó', 'finish': 'Finalizó',
-    'asignar': 'Asignó', 'assign': 'Asignó',
-    'procesar': 'Procesó', 'process': 'Procesó',
-    'distribuir': 'Distribuyó', 'distribute': 'Distribuyó',
-    'subir': 'Subió', 'upload': 'Subió',
-    'descargar': 'Descargó', 'download': 'Descargó',
-    'activar': 'Activó', 'activate': 'Activó',
-    'desactivar': 'Desactivó', 'deactivate': 'Desactivó',
-    'cambiar': 'Cambió', 'change': 'Cambió',
-    'resetear': 'Reseteó', 'reset': 'Reseteó',
-    'obtener': 'Consultó', 'get': 'Consultó',
-    'listar': 'Listó', 'list': 'Listó',
-    'buscar': 'Buscó', 'search': 'Buscó',
-    'ver': 'Consultó', 'view': 'Consultó',
-    'mis': 'Consultó sus',
-    'reporte': 'Generó reporte de', 'report': 'Generó reporte de',
-    'timeline': 'Vio línea de tiempo de',
-    'historial': 'Consultó historial de', 'history': 'Consultó historial de',
-    'todos': 'Listó todos los', 'todas': 'Listó todas las',
-    'admin': 'Administró',
-}
-
 _VERBOS_ESCRITURA = {
     'crear', 'create', 'agregar', 'add', 'registrar', 'register',
     'insertar', 'insert', 'guardar', 'save', 'actualizar', 'update',
@@ -63,60 +24,13 @@ _VERBOS_ESCRITURA = {
     'finalizar', 'finish', 'asignar', 'assign', 'procesar', 'process',
     'distribuir', 'distribute', 'subir', 'upload', 'activar', 'activate',
     'desactivar', 'deactivate', 'cambiar', 'change', 'resetear', 'reset',
-    'token', 'admin',
+    'confirmar', 'confirm', 'token', 'admin', 'generar', 'generate',
 }
-
-
-def _snake_to_words(name: str) -> list:
-    return re.split(r'[_\s]+', name.lower())
-
-
-def generar_descripcion(nombre_funcion: str) -> str:
-    """Genera descripción en lenguaje natural desde el nombre del método."""
-    palabras = _snake_to_words(nombre_funcion)
-    if not palabras:
-        return nombre_funcion.replace('_', ' ').title()
-
-    verbo = _VERBOS.get(palabras[0], '')
-
-    if not verbo and len(palabras) > 1:
-        verbo = _VERBOS.get(palabras[1], '')
-        if verbo:
-            palabras = palabras[1:]
-
-    if not verbo:
-        return ' '.join(palabras).title()
-
-    resto = palabras[1:]
-    if not resto:
-        return verbo
-
-    objeto = ' '.join(resto)
-    es_plural = objeto.endswith('s') and not objeto.endswith('és')
-    es_lista = palabras[0] in ('listar', 'list', 'todos', 'todas', 'reporte', 'report', 'mis')
-
-    if es_lista or es_plural:
-        return f"{verbo} {objeto}"
-
-    articulo = 'una' if objeto[-1] in ('a',) or objeto.endswith(('ión', 'ción', 'sión')) else 'un'
-    return f"{verbo} {articulo} {objeto}"
-
-
-def generar_infinitivo(nombre_funcion: str) -> str:
-    """Genera frase en infinitivo: editar_unidad → 'editar una unidad'"""
-    palabras = _snake_to_words(nombre_funcion)
-    if not palabras:
-        return nombre_funcion.replace('_', ' ')
-    objeto = ' '.join(palabras[1:]) if len(palabras) > 1 else ''
-    if not objeto:
-        return palabras[0]
-    articulo = 'una' if objeto[-1] in ('a',) or objeto.endswith(('ión', 'ción')) else 'un'
-    return f"{palabras[0]} {articulo} {objeto}"
 
 
 def es_mutacion(nombre_funcion: str) -> bool:
     """True si el método es una operación de escritura."""
-    palabras = _snake_to_words(nombre_funcion)
+    palabras = re.split(r'[_\s]+', nombre_funcion.lower())
     return bool(palabras) and palabras[0] in _VERBOS_ESCRITURA
 
 
@@ -172,6 +86,9 @@ def _obtener_canal_rabbit():
 def registrar_en_bitacora(
     *,
     usuario_id: str,
+    nombre: str,
+    codigo_usuario: str,
+    profile_picture_url: str,
     device_hash: str,
     ip: Optional[str],
     accion: str,
@@ -194,6 +111,9 @@ def registrar_en_bitacora(
         payload = {
             'ip': ip,
             'usuario_id': str(usuario_id),
+            'nombre': str(nombre),
+            'codigo_usuario': str(codigo_usuario),
+            'profile_picture_url': str(profile_picture_url),
             'device_hash': str(device_hash),
             'sistema_origen': sistema_origen,
             'accion': accion,
@@ -221,4 +141,6 @@ def registrar_en_bitacora(
         )
 
     except Exception:
+        import traceback
+        traceback.print_exc()
         pass  # La bitácora NUNCA rompe el flujo principal

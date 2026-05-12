@@ -39,7 +39,9 @@ def capturar_estado_antes(sender, instance, **kwargs):
         _obtener_store()[clave] = {
             'tipo_operacion': 'edicion',
             'antes': instancia_a_dict(estado_antes),
+            'modelo_clase': sender,  # Guardamos el modelo para usarlo en el decorador
         }
+
     except sender.DoesNotExist:
         pass  # Raza entre pre_save y delete — ignorar
 

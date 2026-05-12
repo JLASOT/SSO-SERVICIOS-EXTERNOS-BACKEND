@@ -2,55 +2,61 @@
 """
 Decorador @RegistrarActividad
 
-Registra automáticamente en la bitácora cada resolver de GraphQL decorado.
-Captura automáticamente:
-  - Estado ANTES y DESPUÉS en ediciones (via signals pre_save)
-  - Estado del objeto ELIMINADO (via signals pre_delete)
-  - Parámetros de entrada en creaciones
-  - IP real del cliente
-  - Estado exitoso o fallido
+Registra en la bitácora cada resolver de GraphQL decorado.
+Solo admite uso con descripción manual:
 
-Uso:
-    @strawberry.mutation
-    @RequiereAutenticacion
-    @RequierePermiso('mi_permiso')
-    @RegistrarActividad                             # automático
-    def editar_unidad(self, info, id, nombre): ...
+    @RegistrarActividad("creacion y envio de tramite")
+    def crear_y_distribuir_tramite(self, info, ...): ...
 
-    @RegistrarActividad("Aprobó trámites en lote")  # descripción manual
-    def aprobar_masivo(self, info, ids): ...
+El decorador estampa el nombre de la acción en el atributo
+`__bitacora_accion__` del wrapper para que los guards
+(RequiereAutenticacion, RequierePermiso) puedan leerlo y
+registrar el fallo con la misma descripción coherente.
+
+Casos cubiertos:
+  ✅ Exitoso           → accion = "creacion y envio de tramite"
+  ❌ Error genérico    → accion = "intento de creacion y envio de tramite, error: ..."
+  🔒 Sin permiso       → accion = "intento de creacion y envio de tramite, sin permiso"
+  🔑 Sin token         → accion = "intento de creacion y envio de tramite, sin autenticacion"
+  ⛔ Token inválido    → accion = "intento de creacion y envio de tramite, sin autorizacion"
 """
 import functools
-from typing import Optional
 
-from .services import (
-    generar_descripcion,
-    es_mutacion,
-    obtener_ip,
-    registrar_en_bitacora,
-)
+from .services import obtener_ip, registrar_en_bitacora, es_mutacion
 from .serializers import serializar_kwargs
 
 
-def RegistrarActividad(accion_nombre: Optional[str] = None):
+def RegistrarActividad(accion_nombre: str):
     """
-    Decorador de bitácora universal.
+    Decorador de bitácora. Requiere descripción manual obligatoria.
 
-    Detecta automáticamente el tipo de operación y construye
-    los detalles correctos según el caso:
+    Detalles guardados según el caso:
+      - Exitoso (mutación) → { entrada: { ...kwargs } }
+      - Fallido (mutación) → { intento: { ...kwargs } }
+      - Consulta           → { parametros: { ...kwargs } }
 
-      Creación  → { entrada: { ...kwargs } }
-      Edición   → { antes: { ...estado_bd }, despues: { ...kwargs } }
-      Eliminación → { eliminado: { ...estado_bd } }
-      Consulta  → { parametros: { ...kwargs } }
-      Fallo     → cualquiera de los anteriores + estado='fallido'
+    Los archivos Upload se serializan como metadata:
+      { nombre: "...", tamaño: 123456, tipo: "application/pdf" }
     """
+    if not isinstance(accion_nombre, str) or not accion_nombre.strip():
+        raise ValueError(
+            "@RegistrarActividad requiere una descripción manual. "
+            "Ejemplo: @RegistrarActividad('creacion de tramite')"
+        )
+
+    accion_base = accion_nombre.strip()
 
     def decorator(func):
         @functools.wraps(func)
         def wrapper(*args, **kwargs):
             # ----------------------------------------------------------------
-            # 1. Localizar info (contexto GraphQL)
+            # 1. Limpiar store de signals al inicio (evita contaminación
+            #    de snapshots de requests anteriores en el mismo thread)
+            # ----------------------------------------------------------------
+            _limpiar_store()
+
+            # ----------------------------------------------------------------
+            # 2. Localizar info (contexto GraphQL)
             # ----------------------------------------------------------------
             info = kwargs.get('info')
             if not info:
@@ -60,95 +66,110 @@ def RegistrarActividad(accion_nombre: Optional[str] = None):
                         break
 
             # ----------------------------------------------------------------
-            # 2. Datos del usuario y request (antes de ejecutar,
-            #    por si la función falla antes de poner usuario en contexto)
+            # 3. Datos del usuario y request
             # ----------------------------------------------------------------
             usuario = getattr(info.context, 'usuario', None) if info else None
             request = getattr(info.context, 'request', None) if info else None
             ip = obtener_ip(request)
-
             tipo = 'mutacion' if es_mutacion(func.__name__) else 'consulta'
-
-            if isinstance(accion_nombre, str) and accion_nombre:
-                descripcion_base = accion_nombre
-            else:
-                descripcion_base = generar_descripcion(func.__name__)
-
-            # ----------------------------------------------------------------
-            # 3. Capturar ID del objeto a operar (para buscar snapshot)
-            #    Busca kwargs comunes de identificación sin asumir nombres
-            # ----------------------------------------------------------------
-            id_objeto = _extraer_id(kwargs)
 
             # ----------------------------------------------------------------
             # 4. Ejecutar la función original
             # ----------------------------------------------------------------
             estado = 'exitoso'
-            descripcion = descripcion_base
+            accion = accion_base
 
             try:
                 resultado = func(*args, **kwargs)
 
             except Exception as exc:
                 estado = 'fallido'
-                # Convierte "Creó una unidad" → "Intentó crear una unidad, error: ..."
                 razon = _limpiar_mensaje_error(str(exc))
-                base = _pasado_a_infinitivo(descripcion_base)
-                descripcion = f"Intentó {base}, error: {razon}" if razon else f"Intentó {base}"
+                accion = (
+                    f"intento de {accion_base}, error: {razon}"
+                    if razon else
+                    f"intento de {accion_base}"
+                )
                 raise
 
             finally:
+                usuario_id = 'anonimo'
+                device_hash = 'desconocido'
+                nombre = 'anonimo'
+                codigo_usuario = 'desconocido'
+                profile_picture_url = ''
+                detalles = {}
+
                 if usuario:
                     usuario_id = str(usuario.get('id_usuario', 'desconocido'))
                     device_hash = str(usuario.get('device_hash', 'desconocido'))
+                    nombre = str(usuario.get('nombre', 'anonimo'))
+                    codigo_usuario = str(usuario.get('codigo_usuario', 'desconocido'))
+                    profile_picture_url = str(usuario.get('profile_picture_url', ''))
 
-                    detalles = _construir_detalles(
-                        func_name=func.__name__,
-                        kwargs=kwargs,
-                        tipo=tipo,
-                        id_objeto=id_objeto,
-                        estado=estado,
-                    )
+                    entrada = serializar_kwargs(kwargs)
 
+                    if tipo == 'consulta':
+                        detalles = {'parametros': entrada} if entrada else {}
+                    elif estado == 'exitoso':
+                        detalles = {'entrada': entrada} if entrada else {}
+                    else:
+                        # estado == 'fallido'
+                        detalles = {'intento': entrada} if entrada else {}
+
+                # Limpiar store al finalizar (no dejar snapshots huérfanos)
+                _limpiar_store()
+
+                try:
                     registrar_en_bitacora(
                         usuario_id=usuario_id,
+                        nombre=nombre,
+                        codigo_usuario=codigo_usuario,
+                        profile_picture_url=profile_picture_url,
                         device_hash=device_hash,
                         ip=ip,
-                        accion=descripcion,
+                        accion=accion,
                         tipo=tipo,
                         detalles=detalles,
                         estado=estado,
                     )
+                    print(f"[Bitácora] Evento registrado: {accion}")
+                except Exception as e:
+                    print(f"[Bitácora] Error al registrar evento: {str(e)}")
 
             return resultado
 
+        # Estampar la acción para que los guards (RequiereAutenticacion,
+        # RequierePermiso) la lean y registren el fallo con la misma
+        # descripción, en lugar de generar una desde el nombre del método.
+        wrapper.__bitacora_accion__ = accion_base
         return wrapper
-
-    # Soportar uso sin paréntesis: @RegistrarActividad
-    if callable(accion_nombre):
-        func = accion_nombre
-        accion_nombre = None
-        return decorator(func)
 
     return decorator
 
 
 # ---------------------------------------------------------------------------
-# Helpers internos
+# Helpers internos (usados también por los guards de autenticacion)
 # ---------------------------------------------------------------------------
+
+def _limpiar_store():
+    """Limpia todos los snapshots del thread actual."""
+    try:
+        from .signals import limpiar_snapshots
+        limpiar_snapshots()
+    except Exception:
+        pass
+
 
 def _extraer_id(kwargs: dict):
     """
-    Extrae el identificador del objeto de los kwargs sin asumir nombres.
-    Busca por prioridad: pk → id → cualquier kwarg que termine en '_id'.
-    Retorna None si no encuentra nada.
+    Extrae el PK del objeto de los kwargs.
+    Prioridad: pk → id → cualquier kwarg que termine en '_id'.
     """
-    # Prioridad explícita
-    for nombre in ('pk', 'id', ):
+    for nombre in ('pk', 'id'):
         if nombre in kwargs and kwargs[nombre] is not None:
             return kwargs[nombre]
 
-    # Cualquier kwarg que termine en _id (ej: unidad_id, tramite_id, usuario_id)
     for key, value in kwargs.items():
         if key not in ('info', 'self') and key.endswith('_id') and value is not None:
             return value
@@ -156,151 +177,21 @@ def _extraer_id(kwargs: dict):
     return None
 
 
-def _construir_detalles(func_name: str, kwargs: dict, tipo: str, id_objeto, estado: str) -> dict:
-    """
-    Construye el dict de detalles inteligentemente según el contexto:
-
-    - Consulta         → { parametros: {...} }
-    - Creación         → { entrada: {...} }
-    - Edición exitosa  → { antes: {...}, despues: {...} }
-    - Edición fallida  → { intento: {...}, antes: {...} }  (si hay snapshot)
-    - Eliminación      → { eliminado: {...} }
-    """
-    # Serializar los kwargs de entrada (genérico, sin nombres hardcodeados)
-    entrada = serializar_kwargs(kwargs)
-
-    # Consultas: solo los parámetros
-    if tipo == 'consulta':
-        return {'parametros': entrada} if entrada else {}
-
-    # Intentar recuperar snapshot del signal (edición o eliminación)
-    snapshot = _recuperar_snapshot(func_name, id_objeto)
-
-    if snapshot:
-        tipo_op = snapshot.get('tipo_operacion')
-
-        if tipo_op == 'eliminacion':
-            return {'eliminado': snapshot.get('eliminado', {})}
-
-        if tipo_op == 'edicion':
-            antes = snapshot.get('antes', {})
-            if estado == 'exitoso':
-                return {
-                    'antes': antes,
-                    'despues': entrada,
-                }
-            else:
-                return {
-                    'intento': entrada,
-                    'antes': antes,
-                }
-
-    # Sin snapshot: es una creación o una mutación sin modelo Django directo
-    return {'entrada': entrada} if entrada else {}
-
-
-def _recuperar_snapshot(func_name: str, id_objeto) -> dict:
-    """
-    Intenta recuperar el snapshot del signal para este request.
-    Busca por el id_objeto si está disponible.
-    Si no, toma el último snapshot disponible del thread-local
-    (útil cuando la función no recibe el id directamente).
-    """
-    if id_objeto is None:
-        return _tomar_ultimo_snapshot()
-
-    try:
-        from .signals import _obtener_store
-        store = _obtener_store()
-
-        # Buscar cualquier clave que termine con ese PK
-        clave_buscada = str(id_objeto)
-        for clave in list(store.keys()):
-            if clave.endswith(f':{clave_buscada}'):
-                return store.pop(clave)
-
-    except Exception:
-        pass
-
-    return {}
-
-
-def _tomar_ultimo_snapshot() -> dict:
-    """
-    Toma el snapshot más reciente del store si solo hay uno.
-    Útil cuando la función recibe un objeto Input en lugar de un ID directo.
-    """
-    try:
-        from .signals import _obtener_store
-        store = _obtener_store()
-        if len(store) == 1:
-            clave = next(iter(store))
-            return store.pop(clave)
-    except Exception:
-        pass
-    return {}
-
-
-# Mapa de verbos en pasado → infinitivo
-# Permite convertir "Creó una unidad" → "crear una unidad"
-_PASADO_A_INFINITIVO = {
-    'creó': 'crear', 'agregó': 'agregar', 'registró': 'registrar',
-    'insertó': 'insertar', 'guardó': 'guardar', 'actualizó': 'actualizar',
-    'editó': 'editar', 'modificó': 'modificar', 'eliminó': 'eliminar',
-    'envió': 'enviar', 'recibió': 'recibir', 'devolvió': 'devolver',
-    'aprobó': 'aprobar', 'rechazó': 'rechazar', 'finalizó': 'finalizar',
-    'asignó': 'asignar', 'procesó': 'procesar', 'distribuyó': 'distribuir',
-    'subió': 'subir', 'descargó': 'descargar', 'activó': 'activar',
-    'desactivó': 'desactivar', 'cambió': 'cambiar', 'reseteó': 'resetear',
-    'consultó': 'consultar', 'listó': 'listar', 'buscó': 'buscar',
-    'generó': 'generar', 'vio': 'ver', 'administró': 'administrar',
-}
-
-
-def _pasado_a_infinitivo(descripcion: str) -> str:
-    """
-    Convierte el primer verbo en pasado de una descripción a infinitivo.
-    "Creó una unidad"  → "crear una unidad"
-    "Envió un trámite" → "enviar un trámite"
-    Si no encuentra el verbo, devuelve la descripción en minúsculas.
-    """
-    palabras = descripcion.split(' ', 1)
-    if not palabras:
-        return descripcion.lower()
-
-    verbo_pasado = palabras[0].lower()
-    infinitivo = _PASADO_A_INFINITIVO.get(verbo_pasado, verbo_pasado)
-
-    resto = palabras[1] if len(palabras) > 1 else ''
-    return f"{infinitivo} {resto}".strip()
-
-
 def _limpiar_mensaje_error(mensaje: str) -> str:
     """
-    Extrae la parte útil del mensaje de error para mostrar al auditor.
-    Elimina trazas técnicas de PostgreSQL (DETAIL:, HINT:, stacktrace)
-    y devuelve solo la primera línea legible.
-
-    Ejemplos:
-      "Error al crear unidad: llave duplicada...\\nDETAIL: Ya existe..."
-        → "llave duplicada viola restricción de unicidad"
-      "No existe una unidad con código 1023"
-        → "No existe una unidad con código 1023"
+    Extrae la parte útil del mensaje de error.
+    Elimina prefijos técnicos y trazas de PostgreSQL.
     """
     if not mensaje:
         return ''
 
-    # Tomar solo la primera línea (antes de \n)
     primera_linea = mensaje.split('\n')[0].strip()
 
-    # Si empieza con "Error al XXXX: mensaje real" → tomar solo el mensaje real
     if ': ' in primera_linea:
         partes = primera_linea.split(': ', 1)
-        # Si la primera parte parece un prefijo técnico (corto, sin espacios antes)
         if len(partes[0]) < 50:
             primera_linea = partes[1].strip()
 
-    # Limitar longitud para no llenar el campo accion
     if len(primera_linea) > 150:
         primera_linea = primera_linea[:147] + '...'
 

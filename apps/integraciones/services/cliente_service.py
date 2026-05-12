@@ -15,11 +15,13 @@ from django.db import transaction
 from django.db import IntegrityError
 # from django.contrib.auth.signals import user_login_failed
 from django.contrib.auth.signals import user_login_failed, user_logged_in
+from ..repository.identidad_repository import get_identidad_repository
 
 
 class ClienteService:
     def __init__(self):
         self.repository = ClienteRepository()
+        self.identidad_repo = get_identidad_repository()
 
     # --- MÉTODO PRIVADO (CLEAN CODE) ---
     
@@ -57,153 +59,72 @@ class ClienteService:
 
     # --- LÓGICA CORE SSO ---
 
-    # def autenticar_identidad_local(self, client_id: str, redirect_uri: str, identificador_usuario: str, password: str, request=None) -> str:
-    #     audit_data = self._extraer_auditoria(request)
-    #     cliente = self.validar_solicitud_sso(client_id, redirect_uri) # Capturamos el objeto cliente
-    #     # self.validar_solicitud_sso(client_id, redirect_uri)
-        
-    #     identidad_db = MOCK_USUARIOS_INFORMIX.get(identificador_usuario)
-        
-    #     if not identidad_db or identidad_db.get("password") != password:
-    #         failures = register_failed_login(identificador_usuario)
-    #         # self.registrar_evento_autenticacion(identificador_usuario, False, audit_data, "INVALID_CREDENTIALS")
-    #         self.registrar_evento_autenticacion(identificador_usuario, False, audit_data, "INVALID_CREDENTIALS", request)
 
-    #         if failures >= 3:
-    #             self.registrar_incidente_seguridad("Múltiples intentos de autenticación fallidos.", identificador_usuario, audit_data)
-    #         raise Exception("Credenciales institucionales incorrectas.")
-        
-    #     # ✨ REGLA DE ORO: Bloqueo de Vinculación Única
-    #     if cliente.requiere_vinculacion_unica:
-    #         if self.repository.verificar_usuario_ya_vinculado(cliente, identificador_usuario):
-    #             self.registrar_evento_autenticacion(
-    #                 identificador_usuario, 
-    #                 False, 
-    #                 audit_data, 
-    #                 "ACCOUNT_ALREADY_LINKED", # Un motivo claro para tu auditoría
-    #                 request
-    #             )
-    #             # Lanzamos este código de error exacto para que React lo entienda
-    #             raise Exception("ERROR_USER_ALREADY_LINKED")
-        
-    #     clear_failed_login(identificador_usuario)
-    #     # self.registrar_evento_autenticacion(identificador_usuario, True, audit_data)
-    #     self.registrar_evento_autenticacion(identificador_usuario, True, audit_data, "", request)
-        
-    #     consent_token = f"CONSENT-{secrets.token_urlsafe(24)}"
-    #     cache.set(f"sso_consent:{consent_token}", identificador_usuario, timeout=300) 
-    #     return consent_token
-
-    # def autenticar_identidad_local(self, client_id: str, redirect_uri: str, identificador_usuario: str, password: str, request=None) -> str:
-    #     audit_data = self._extraer_auditoria(request)
-    #     cliente = self.validar_solicitud_sso(client_id, redirect_uri) # Capturamos el objeto cliente
-        
-    #     identidad_db = MOCK_USUARIOS_INFORMIX.get(identificador_usuario)
-        
-    #     if not identidad_db or identidad_db.get("password") != password:
-    #         failures = register_failed_login(identificador_usuario)
-    #         self.registrar_evento_autenticacion(identificador_usuario, False, audit_data, "INVALID_CREDENTIALS", request)
-
-    #         # ==============================================================
-    #         # BLOQUEO DE RED (DJANGO-AXES)
-    #         # Esta línea notifica a django-axes para que cuente el fallo.
-    #         # Si llega al límite (ej. 5 intentos), Axes BLOQUEARÁ LA IP.
-    #         # Si NO QUIERES QUE SE BLOQUEE LA IP, simplemente comenta la siguiente línea:
-    #         if request:
-    #             user_login_failed.send(sender=__name__, credentials={'username': identificador_usuario}, request=request)
-    #         # ==============================================================
-
-    #         if failures >= 3:
-    #             # Nota: le agregué el ', request' al final para que no te salga el error de consola de la extensión
-    #             self.registrar_incidente_seguridad("Múltiples intentos de autenticación fallidos.", identificador_usuario, audit_data, request)
-    #         raise Exception("Credenciales institucionales incorrectas.")
-        
-    #     # ✨ REGLA DE ORO: Bloqueo de Vinculación Única
-    #     if cliente.requiere_vinculacion_unica:
-    #         if self.repository.verificar_usuario_ya_vinculado(cliente, identificador_usuario):
-    #             self.registrar_evento_autenticacion(
-    #                 identificador_usuario, 
-    #                 False, 
-    #                 audit_data, 
-    #                 "ACCOUNT_ALREADY_LINKED", # Un motivo claro para tu auditoría
-    #                 request
-    #             )
-    #             # Lanzamos este código de error exacto para que React lo entienda
-    #             raise Exception("ERROR_USER_ALREADY_LINKED")
-        
-    #     clear_failed_login(identificador_usuario)
-    #     self.registrar_evento_autenticacion(identificador_usuario, True, audit_data, "", request)
-        
-    #     consent_token = f"CONSENT-{secrets.token_urlsafe(24)}"
-    #     cache.set(f"sso_consent:{consent_token}", identificador_usuario, timeout=300) 
-    #     return consent_token
     def autenticar_identidad_local(self, client_id: str, redirect_uri: str, identificador_usuario: str, password: str, request=None) -> str:
-        audit_data = self._extraer_auditoria(request)
-        cliente = self.validar_solicitud_sso(client_id, redirect_uri) 
+           audit_data = self._extraer_auditoria(request)
+           cliente = self.validar_solicitud_sso(client_id, redirect_uri) 
+           
         
-        identidad_db = MOCK_USUARIOS_INFORMIX.get(identificador_usuario)
-        
-        # 🚨 EVALUACIÓN DE CREDENCIALES
-        if not identidad_db or identidad_db.get("password") != password:
-            # 1. Contamos el fallo interno (Opción A)
-            failures = register_failed_login(identificador_usuario)
-            self.registrar_evento_autenticacion(identificador_usuario, False, audit_data, "INVALID_CREDENTIALS", request)
-            
-            # 2. Le avisamos a Django-Axes para el bloqueo de IP (Opción B)
-            if request:
-                user_login_failed.send(sender=__name__, credentials={'username': identificador_usuario}, request=request)
-
-            # 3. Evaluamos si cruzó la línea de tolerancia
-            if failures >= 5:
-                self.registrar_incidente_seguridad("Múltiples intentos de autenticación fallidos.", identificador_usuario, audit_data, request)
-                # Este texto lo atrapará React y lo mostrará en el Toast normal sin romper nada
-                raise Exception("Tu cuenta ha sido bloqueada temporalmente por seguridad. Intenta en 5 minutos.")
-            
-            raise Exception("Credenciales institucionales incorrectas.")
-        
-        # ✨ FLUJO DE ÉXITO: Limpiamos los historiales de fallos
-        clear_failed_login(identificador_usuario)
-        # Le avisamos a Axes que hubo éxito para que limpie el registro de esa IP
-        if request and hasattr(identidad_db, 'id'): 
-             user_logged_in.send(sender=__name__, user=identidad_db, request=request)
-
-        # ✨ REGLA DE ORO: Bloqueo de Vinculación Única
-        if cliente.requiere_vinculacion_unica:
-            if self.repository.verificar_usuario_ya_vinculado(cliente, identificador_usuario):
-                self.registrar_evento_autenticacion(
-                    identificador_usuario, 
-                    False, 
-                    audit_data, 
-                    "ACCOUNT_ALREADY_LINKED",
-                    request
-                )
-                # MANTENEMOS EL TEXTO EXACTO PARA NO TENER QUE TOCAR EL FRONTEND
-                raise Exception("ERROR_USER_ALREADY_LINKED")
-        
-        self.registrar_evento_autenticacion(identificador_usuario, True, audit_data, "", request)
-        
-        consent_token = f"CONSENT-{secrets.token_urlsafe(24)}"
-        cache.set(f"sso_consent:{consent_token}", identificador_usuario, timeout=300) 
-        return consent_token
+           valido, tipo_user, desc_tipo, msg_ifx = self.identidad_repo.validar_usuario_sso(
+               identificador_usuario, 
+               password
+           )
+           
+           
+           if valido == 'F':
+               failures = register_failed_login(identificador_usuario)
+               self.registrar_evento_autenticacion(identificador_usuario, False, audit_data, "INVALID_CREDENTIALS", request)
+               
+               if request:
+                   user_login_failed.send(sender=__name__, credentials={'username': identificador_usuario}, request=request)
+    
+               if failures >= 5:
+                   self.registrar_incidente_seguridad("Múltiples intentos de autenticación fallidos.", identificador_usuario, audit_data, request)
+                   raise Exception("Tu cuenta ha sido bloqueada temporalmente por seguridad. Intenta en 5 minutos.")
+               
+               raise Exception(f"Acceso denegado: {msg_ifx}")
+           
+         
+           clear_failed_login(identificador_usuario) 
+    
+           if cliente.requiere_vinculacion_unica:
+               if self.repository.verificar_usuario_ya_vinculado(cliente, identificador_usuario):
+                   self.registrar_evento_autenticacion(
+                       identificador_usuario, 
+                       False, 
+                       audit_data, 
+                       "ACCOUNT_ALREADY_LINKED",
+                       request
+                   )
+                   raise Exception("ERROR_USER_ALREADY_LINKED")
+           
+           self.registrar_evento_autenticacion(identificador_usuario, True, audit_data, "", request)
+           
+           consent_token = f"CONSENT-{secrets.token_urlsafe(24)}"
+           
+           cache.set(f"sso_consent_user:{consent_token}", identificador_usuario, timeout=300) 
+           cache.set(f"sso_consent_rol:{consent_token}", desc_tipo or "estudiante", timeout=300)
+           return consent_token
     
     def generar_ticket_autorizacion(self, client_id: str, consent_token: str, campos_aprobados: list = None, request=None) -> str:
         audit_data = self._extraer_auditoria(request)
-        identificador_usuario = cache.get(f"sso_consent:{consent_token}")
+
+        identificador_usuario = cache.get(f"sso_consent_user:{consent_token}")
+        rol_usuario = cache.get(f"sso_consent_rol:{consent_token}")
         
         if not identificador_usuario:
             raise Exception("Sesión de autorización expirada o inválida. Por favor, vuelva a iniciar sesión.")
             
-        cache.delete(f"sso_consent:{consent_token}")
-        cliente = self.repository.obtener_activo_por_id(client_id)
-        if not campos_aprobados:
-            usuario_db = MOCK_USUARIOS_INFORMIX.get(identificador_usuario, {})
-            rol_actual = usuario_db.get("rol", "estudiante") # Por defecto estudiante
+        # cache.delete(f"sso_consent:{consent_token}")
+        cache.delete(f"sso_consent_user:{consent_token}")
+        cache.delete(f"sso_consent_rol:{consent_token}")
 
-            # config = cliente.configuracion_retorno or {}
-            # # Por defecto asumimos el rol 'estudiante', puedes hacerlo dinámico luego
-            # campos_aprobados = config.get("estudiante", [])
+        cliente = self.repository.obtener_activo_por_id(client_id)
+
+        if not campos_aprobados:
+
             config = cliente.configuracion_retorno or {}
-            campos_aprobados = config.get(rol_actual, [])
+            campos_aprobados = config.get(rol_usuario, [])
 
         if not cliente:
             raise Exception("El sistema solicitante está inactivo o no existe.")
@@ -226,7 +147,6 @@ class ClienteService:
         if audit_data.get('correlation_id'):
             cache.set(f"sso_ticket_cid:{ticket}", audit_data.get('correlation_id'), timeout=300)
 
-        # ✨ REGISTRO FORENSE EXACTO (Cumple Sección 3.2)
         LogAuditoria.objects.create(
             ip_origen=anonymize_ip(audit_data.get("ip", "0.0.0.0")),
             correlation_id=audit_data.get("correlation_id") or uuid.uuid4(),
@@ -237,15 +157,14 @@ class ClienteService:
             event_type="EVT-02",
             categoria=CategoriaEvento.AUTH,
             nivel_riesgo=NivelRiesgo.INFO,
-            user_id_hash=hmac_user_id(identificador_usuario), # 👈 EL DATO VITAL QUE GRAPHQL NO VEÍA
-            auth_method="SSO_TOKEN", # Método distinto a USERNAME_PASSWORD
+            user_id_hash=hmac_user_id(identificador_usuario),
+            auth_method="SSO_TOKEN",
             attempt_count=0,
             token_issued=True,
             token_expiry_utc=timezone.now() + timezone.timedelta(minutes=5),
             tuvo_error=False
         )
 
-        # ⚡ EL CORTACORRIENTE: Silenciamos a la extensión
         if request:
             request._auditoria_ya_registrada = True
 
@@ -264,41 +183,36 @@ class ClienteService:
             if error: 
                 raise Exception(f"Error de Autenticación: {error}")
             
-            # error_origen = self.validar_origen_peticion(cliente, audit_data)
-            # if error_origen:
-            #     raise Exception(f"Bloqueo de Seguridad (CORS): {error_origen}")
             
             permitido, consumo = self.verificar_cuota_redis(cliente)
             if not permitido:
                 raise Exception(f"Límite excedido: {consumo}/{cliente.limite_peticiones_hora} peticiones/hora.")
 
-            # identificador_real = self.consumir_ticket(ticket)
-            identificador_real = self.consumir_ticket(ticket, cliente=cliente)
+            identificador_real, scopes = self.consumir_ticket(ticket, cliente=cliente)
 
-            data = self.simular_consulta_informix(cliente, identificador_real, "estudiante")
+            data = self.simular_consulta_informix(cliente, identificador_real, scopes)
+
             self.registrar_transferencia_datos(cliente, identificador_real, data, audit_data, request)
-            # self.registrar_transferencia_datos(cliente, identificador_real, data, audit_data)
             return data
 
         except Exception as e:
-            # self.registrar_incidente_seguridad(str(e), ticket, audit_data)
             self.registrar_incidente_seguridad(str(e), ticket, audit_data, request)
             raise e    
 
-    # def consumir_ticket(self, ticket: str) -> str:
     def consumir_ticket(self, ticket: str, cliente=None) -> str:
         auth_obj = self.repository.obtener_codigo_valido(ticket)
         if not auth_obj or not auth_obj.es_valido:
             raise Exception("El código de autorización es inválido, superó su límite de usos o expiró.")
             
         with transaction.atomic():    
+            scopes_aprobados = auth_obj.scopes_aprobados
+
             auth_obj.usos_actuales += 1
             if auth_obj.usos_actuales >= auth_obj.usos_permitidos:
                 auth_obj.activo = False
             auth_obj.save()
 
-            # identificador_real = cache.get(f"sso_ticket:{ticket}")
-            # identificador_real = self.consumir_ticket(ticket, cliente=cliente)
+
             identificador_real = cache.get(f"sso_ticket:{ticket}")
 
             correlation_id_original = cache.get(f"sso_ticket_cid:{ticket}")
@@ -306,7 +220,7 @@ class ClienteService:
             if not identificador_real:
                 raise Exception("El código expiró o no tiene contexto de identidad asociado.")
 
-            # ✨ REGISTRO ESTRATÉGICO: Anotamos al usuario en la tabla de vínculos siempre.
+         
             if cliente:
                 self.repository.registrar_vinculo_usuario(cliente, identificador_real)
 
@@ -319,7 +233,7 @@ class ClienteService:
                     close_reason="FORCED_TERMINATION",
                     token_revoked=True,
                 )
-            return identificador_real
+            return identificador_real, scopes_aprobados
 
     # --- LÓGICA DE VALIDACIÓN ---
 
@@ -371,40 +285,16 @@ class ClienteService:
 
         return True, peticiones_actuales + 1
 
-    # def simular_consulta_informix(self, cliente, identificador_usuario: str, rol_usuario: str = "estudiante"):
-    #     usuario_db = MOCK_USUARIOS_INFORMIX.get(identificador_usuario)
-    #     if not usuario_db:
-    #         return {} 
-            
-
-    #     config = cliente.configuracion_retorno or {}
-    #     campos_permitidos = config.get(rol_usuario, [])
+    
+    def simular_consulta_informix(self, cliente, identificador_usuario: str, campos_permitidos: list):
         
-    #     return {campo: usuario_db[campo] for campo in campos_permitidos if campo in usuario_db}
-    def simular_consulta_informix(self, cliente, identificador_usuario: str, ticket: str = None):
-        usuario_db = MOCK_USUARIOS_INFORMIX.get(identificador_usuario)
-        if not usuario_db:
+        if not campos_permitidos:
             return {} 
-
-        # 🛡️ Lógica de Seguridad Granular
-        # Buscamos el ticket en la BD para ver qué permisos reales tiene
-        auth_obj = self.repository.obtener_codigo_valido(ticket)
+            
+        datos_reales = self.identidad_repo.obtener_datos_perfil(identificador_usuario, campos_permitidos)
         
-        if auth_obj and auth_obj.scopes_aprobados:
-            # Usamos lo que el USUARIO permitió (Grano Fino)
-            campos_permitidos = auth_obj.scopes_aprobados
-        else:
-            # Fallback: Si no hay scopes en el ticket, usamos la config del cliente (Opcional)
-            # config = cliente.configuracion_retorno or {}
-            # campos_permitidos = config.get("estudiante", [])
-            # 2. Fallback de seguridad: Configuración del cliente según el rol
-            config = cliente.configuracion_retorno or {}
-            rol_actual = usuario_db.get("rol", "estudiante")
-            campos_permitidos = config.get(rol_actual, [])
-        
-        # Filtro de salida seguro (Allowlist)
-        return {campo: usuario_db[campo] for campo in campos_permitidos if campo in usuario_db}
-
+        return datos_reales
+    
     # --- LÓGICA ADMINISTRATIVA ---
 
     def crear_nuevo_cliente(self, input_data, request=None):
@@ -440,8 +330,8 @@ class ClienteService:
                     id=cliente.id, 
                     nombre=cliente.nombre, 
                     descripcion=cliente.descripcion,
-                    client_id=str(cliente.id),          # Mapeamos 'id' a 'client_id'
-                    client_secret=cliente.api_key,      # Mapeamos 'api_key' a 'client_secret' para que React la muestre
+                    client_id=str(cliente.id),         
+                    client_secret=cliente.api_key,  
                     redirect_uris=cliente.urls_devolucion_llamada,
                     origenes_permitidos=cliente.origenes_permitidos, 
                     limite_peticiones=cliente.limite_peticiones_hora, 
@@ -508,7 +398,7 @@ class ClienteService:
                     campos_update['activo'] = input_data.activo
                 if input_data.expira_en is not None: campos_update['expira_en'] = input_data.expira_en
 
-                # 🚨 CAMBIO AQUÍ: Permitimos que el administrador actualice la regla de vinculación única
+                
                 if hasattr(input_data, 'requiere_vinculacion_unica') and input_data.requiere_vinculacion_unica is not None:
                     if input_data.requiere_vinculacion_unica != cliente_actual.requiere_vinculacion_unica:
                         cambio_sensible_detectado = True
@@ -533,8 +423,7 @@ class ClienteService:
 
                 return self.repository.actualizar_cliente(input_data.id, **campos_update) > 0
         except IntegrityError:
-            # ✨ CAMBIO: Traducimos el error técnico a uno humano
-            # raise Exception(f"No se puede actualizar: El nombre '{input_data.nombre}' ya está siendo usado por otro sistema.")
+            
             mensaje = self._manejar_error_duplicado(input_data.nombre, request)
             raise Exception(mensaje)
         
@@ -606,7 +495,6 @@ class ClienteService:
 
     # --- MÉTODOS DE AUDITORÍA (Encapsulados) ---
 
-    # def registrar_incidente_seguridad(self, msj_error: str, identificador_usuario: str, audit_data: dict):
     def registrar_incidente_seguridad(self, msj_error: str, identificador_usuario: str, audit_data: dict, request=None):
         LogAuditoria.objects.create(
             ip_origen=anonymize_ip(audit_data.get('ip', '0.0.0.0')),
@@ -718,7 +606,7 @@ class ClienteService:
 
         user_id_hash = hmac_user_id(identificador_usuario) if identificador_usuario else "0000000000000000000000000000000000000000000000000000000000000000"
         
-        # ⚖️ CUMPLIMIENTO ESTRICTO DE SECCIÓN 3.5 (EVT-05)
+        # CUMPLIMIENTO ESTRICTO DE SECCIÓN 3.5 (EVT-05)
         LogAuditoria.objects.create(
             ip_origen=anonymize_ip(audit_data.get("ip", "0.0.0.0")),
             correlation_id=audit_data.get("correlation_id") or uuid.uuid4(),
@@ -730,10 +618,9 @@ class ClienteService:
             categoria=CategoriaEvento.AUTH,
             nivel_riesgo=NivelRiesgo.INFO,
             user_id_hash=user_id_hash,
-            # Campos específicos del EVT-05 según tu tabla:
-            session_duration_seconds=0, # Si tienes cómo medirlo desde el EVT-01, lo pasas aquí
-            close_reason="USER_LOGOUT", # Enum estricto de tu documento
-            token_revoked=True,         # Obligatorio porque borramos el consent_token
+            session_duration_seconds=0, 
+            close_reason="USER_LOGOUT", 
+            token_revoked=True,        
             tuvo_error=False
         )
 

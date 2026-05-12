@@ -1,4 +1,4 @@
-# apps/integraciones/services/turnstile_service.py
+
 import requests
 import logging
 from django.conf import settings

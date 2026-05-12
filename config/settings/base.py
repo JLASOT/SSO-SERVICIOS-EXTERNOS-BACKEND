@@ -211,3 +211,13 @@ CELERY_BEAT_SCHEDULE = {
         "schedule": crontab(day_of_month=1, hour=3, minute=0),
     },
 }
+
+
+AUDITORIA_RABBIT_URL = os.getenv('AUDITORIA_RABBIT_URL')
+AUDITORIA_RABBIT_QUEUE = os.getenv('AUDITORIA_RABBIT_QUEUE', 'auditoria_queue')
+# Apps cuyos modelos quieres auditar (captura antes/después automáticamente)
+# El paquete conecta signals pre_save y pre_delete a todos sus modelos
+AUDITORIA_SISTEMA_ORIGEN = 'servicio-externos'        # nombre el sistema que aparecerá en la auditoría (ej. 'seguimiento')
+AUDITORIA_APPS_MODELOS = ['integraciones',]        # nombre la app o apps cuyos modelos quieres auditar (ej. 'seguimiento','rrhh')
+
+USE_MOCK_INFORMIX = True

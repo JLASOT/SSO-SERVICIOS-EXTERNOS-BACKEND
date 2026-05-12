@@ -6,41 +6,35 @@ from graphql import GraphQLError
 from .types import ClienteRemotoType, EstudianteExternoType, ClienteSsoType, UsuarioExternoDinamicoType
 from ..services.cliente_service import ClienteService
 from apps.integraciones.services.mock_informix import MOCK_USUARIOS_INFORMIX
+from core.bitacora import RegistrarActividad
+
 
 # --- 1. QUERIES DE AUTENTICACIÓN Y FLUJO SSO ---
 
 @strawberry.type
 class SsoAuthQueries:
     
+
+   
     @strawberry.field(description="Obtiene los datos públicos de un sistema para la pantalla de consentimiento")
-    def info_solicitud_sso(self, client_id: str) -> ClienteSsoType:
+    @RegistrarActividad ('informacion_solicitud')
+    def info_solicitud_sso(self, info: strawberry.Info,client_id: str) -> ClienteSsoType:
         try:
-            # 🛡️ Lógica delegada al servicio (Clean Architecture)
+            
             return ClienteService().obtener_info_solicitud(client_id)
         except Exception as e:
             raise GraphQLError(str(e))
 
-    # @strawberry.field(description="Consumo de datos vía Back-Channel para el sistema externo")
-    # def consultar_estudiante_externo(self, info: strawberry.Info, codigo_autorizacion: str) -> Optional[EstudianteExternoType]:
-    #     try:
-    #         request = info.context.request
-    #         auth_header = request.META.get('HTTP_AUTHORIZATION', '')
-            
-    #         # 🛡️ Pasamos el request crudo. El servicio extrae la auditoría.
-    #         datos = ClienteService().ejecutar_consulta_segura(auth_header, codigo_autorizacion, request=request)
-    #         return EstudianteExternoType(**datos)
-    #     except Exception as e:
-    #         raise GraphQLError(str(e))
     @strawberry.field(description="Consumo de datos vía Back-Channel para el sistema externo")
     def consultar_usuario_externo(self, info: strawberry.Info, codigo_autorizacion: str) -> Optional[UsuarioExternoDinamicoType]:
         try:
             request = info.context.request
             auth_header = request.META.get('HTTP_AUTHORIZATION', '')
             
-            # El servicio ya funciona perfecto
+
             datos = ClienteService().ejecutar_consulta_segura(auth_header, codigo_autorizacion, request=request)
             
-            # ✨ Devolvemos el tipo global
+
             return UsuarioExternoDinamicoType(datos_autorizados=datos)
         except Exception as e:
             raise GraphQLError(str(e))
@@ -48,7 +42,7 @@ class SsoAuthQueries:
     @strawberry.field(description="Valida si el estudiante existe en Informix (Simulado)")
     def validar_estudiante_informix(self, identificador: str, password: str) -> str:
         try:
-            # En el futuro, esto también debería ir al ClienteService
+     
             estudiante = MOCK_USUARIOS_INFORMIX.get(identificador)
             if not estudiante or estudiante["password"] != password:
                 raise Exception("Registro o contraseña incorrectos.")

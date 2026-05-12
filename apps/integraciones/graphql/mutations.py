@@ -25,8 +25,6 @@ class SsoAuthMutations:
                 ip_remota=ip
             )
 
-
-            # 🛡️ Desglosamos el input para que encaje con la firma del Servicio
             return ClienteService().autenticar_identidad_local(
                 client_id=input.client_id,
                 redirect_uri=input.redirect_uri,
@@ -40,7 +38,7 @@ class SsoAuthMutations:
     @strawberry.mutation(description="[OAuth2] Fase 2: Genera el ticket de un solo uso recibiendo el Consent Token")
     def generar_codigo_sso(self, info: Info, input: GenerarCodigoInput) -> str:
         try:
-            # 🛡️ Desglosamos el input
+
             return ClienteService().generar_ticket_autorizacion(
                 client_id=input.client_id, 
                 consent_token=input.consent_token,
@@ -52,12 +50,11 @@ class SsoAuthMutations:
 
 @strawberry.type
 class SsoAdminMutations:
-    # 💡 Podrías agregar tus decoradores aquí si los tienes, ej: @RequierePermiso('admin_sso')
     
     @strawberry.mutation(description="Registra un nuevo sistema externo (IdP)")
     def crear_cliente_externo(self, info: Info, input: CrearClienteInput) -> ClienteSsoType:
         try:
-            # Aquí el servicio SÍ espera el objeto 'input_data' entero, así que se lo pasamos directo
+        
             return ClienteService().crear_nuevo_cliente(
                 input_data=input, 
                 request=info.context["request"]
@@ -96,7 +93,7 @@ class SsoAdminMutations:
         except Exception as e:
             raise GraphQLError(str(e))
 
-# Composición Final (El Embudo)
+
 @strawberry.type
 class IntegracionMutation(SsoAuthMutations, SsoAdminMutations):
     pass
