@@ -282,6 +282,50 @@ class EventoAuditoria(models.TextChoices):
     EVT_05_SESSION_END = "EVT-05", "SESSION_END"
     EVT_06_LOG_ACCESS = "EVT-06", "LOG_ACCESS"
 
+class MotivoFalloAuth(models.TextChoices):
+    INVALID_CREDENTIALS = "INVALID_CREDENTIALS", "Credenciales Inválidas"
+    ACCOUNT_LOCKED = "ACCOUNT_LOCKED", "Cuenta Bloqueada"
+    TOKEN_EXPIRED = "TOKEN_EXPIRED", "Token Expirado"
+    ACCOUNT_ALREADY_LINKED = "ACCOUNT_ALREADY_LINKED", "Cuenta ya vinculada a otro usuario"
+    UNKNOWN = "UNKNOWN", "Desconocido"
+
+class MotivoCierreSesion(models.TextChoices):
+    USER_LOGOUT = "USER_LOGOUT", "Cierre por el usuario"
+    SESSION_TIMEOUT = "SESSION_TIMEOUT", "Expiración de tiempo"
+    FORCED_TERMINATION = "FORCED_TERMINATION", "Cierre forzado"
+    ERROR = "ERROR", "Error de sistema"
+
+class SeveridadAlerta(models.TextChoices):
+    LOW = "LOW", "Baja"
+    MEDIUM = "MEDIUM", "Media"
+    HIGH = "HIGH", "Alta"
+    CRITICAL = "CRITICAL", "Crítica"
+
+class AccionTomadaAlerta(models.TextChoices):
+    LOGGED_ONLY = "LOGGED_ONLY", "Solo registrado"
+    MESSAGE_DISCARDED = "MESSAGE_DISCARDED", "Mensaje descartado"
+    SESSION_TERMINATED = "SESSION_TERMINATED", "Sesión terminada"
+    ACCESS_BLOCKED = "ACCESS_BLOCKED", "Acceso bloqueado"
+    NOTIFIED_SECURITY_TEAM = "NOTIFIED_SECURITY_TEAM", "Equipo de seguridad notificado"
+
+class RenderStatusIframe(models.TextChoices):
+    SUCCESS = "SUCCESS", "Éxito"
+    BLOCKED = "BLOCKED", "Bloqueado"
+    ERROR = "ERROR", "Error"
+
+class MetodoAutenticacion(models.TextChoices):
+    USERNAME_PASSWORD = "USERNAME_PASSWORD", "Usuario y Contraseña"
+    SSO_TOKEN = "SSO_TOKEN", "Token SSO"
+
+class SubtipoAlerta(models.TextChoices):
+    INVALID_ORIGIN = "INVALID_ORIGIN", "Origen Inválido"
+    MALFORMED_PAYLOAD = "MALFORMED_PAYLOAD", "Payload Malformado"
+    INJECTION_ATTEMPT = "INJECTION_ATTEMPT", "Intento de Inyección"
+    REPLAY_ATTACK = "REPLAY_ATTACK", "Ataque de Replay"
+    SCHEMA_VIOLATION = "SCHEMA_VIOLATION", "Violación de Esquema"
+    UNAUTHORIZED_DATA_REQUEST = "UNAUTHORIZED_DATA_REQUEST", "Petición No Autorizada"
+    RATE_LIMIT_EXCEEDED = "RATE_LIMIT_EXCEEDED", "Límite de Peticiones Excedido"
+    RESOURCE_DUPLICATION_ATTEMPT = "RESOURCE_DUPLICATION_ATTEMPT", "Intento de Duplicación"
 
 class LogAuditoria(models.Model):
     id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)

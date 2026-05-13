@@ -1,12 +1,13 @@
-
+import time
 
 import secrets
+from apps.auditoria.tasks import tarea_guardar_log_auditoria
 import uuid
 from django.utils import timezone
 from django.core.cache import cache
-
+from django.conf import settings
 from ..repository.cliente_repository import ClienteRepository
-from apps.auditoria.models import LogAuditoria, NivelRiesgo, CategoriaEvento, EventoAuditoria
+from apps.auditoria.models import LogAuditoria, NivelRiesgo, CategoriaEvento, EventoAuditoria, MotivoFalloAuth, MotivoCierreSesion, SeveridadAlerta, AccionTomadaAlerta
 from ..graphql.types import ClienteSsoType
 from apps.integraciones.services.mock_informix import MOCK_USUARIOS_INFORMIX
 from apps.auditoria.security import anonymize_ip, is_authorized_origin, hmac_user_id, stable_payload_hash
@@ -18,10 +19,13 @@ from django.contrib.auth.signals import user_login_failed, user_logged_in
 from ..repository.identidad_repository import get_identidad_repository
 
 
+
+
 class ClienteService:
-    def __init__(self):
-        self.repository = ClienteRepository()
-        self.identidad_repo = get_identidad_repository()
+
+    def __init__(self, repository=None, identidad_repo=None):
+        self.repository = repository or ClienteRepository()
+        self.identidad_repo = identidad_repo or get_identidad_repository()
 
     # --- MÉTODO PRIVADO (CLEAN CODE) ---
     
@@ -41,15 +45,18 @@ class ClienteService:
     def _manejar_error_duplicado(self, nombre_sistema: str, request) -> str:
         """Centraliza el registro de auditoría cuando se intenta duplicar un sistema (DRY)"""
         audit_data = self._extraer_auditoria(request)
+
         audit_data.update({
             'alert_subtype': 'RESOURCE_DUPLICATION_ATTEMPT',
-            'source_origin': audit_data.get('ip', 'ADMIN_PANEL'),
+            'source_origin': audit_data.get('ip', '0.0.0.0'), 
             'expected_origin': 'ADMIN_PANEL',
-            'raw_payload_hash': 'UNIQUE_CONSTRAINT_VIOLATION'
+            'raw_payload_hash': 'UNIQUE_CONSTRAINT_VIOLATION',
+            'severity': SeveridadAlerta.MEDIUM.value,
+            'action_taken': AccionTomadaAlerta.LOGGED_ONLY.value
         })
         
         mensaje_error = f"Ya existe un cliente registrado con el nombre '{nombre_sistema}'. Por favor, use uno diferente."
-        # self.registrar_incidente_seguridad(mensaje_error, "ADMIN_SYSTEM", audit_data)
+
         self.registrar_incidente_seguridad(mensaje_error, "ADMIN_SYSTEM", audit_data, request)
 
         if request:
@@ -73,12 +80,14 @@ class ClienteService:
            
            if valido == 'F':
                failures = register_failed_login(identificador_usuario)
-               self.registrar_evento_autenticacion(identificador_usuario, False, audit_data, "INVALID_CREDENTIALS", request)
+           
+               self.registrar_evento_autenticacion(identificador_usuario, False, audit_data, MotivoFalloAuth.INVALID_CREDENTIALS.value, request)
                
                if request:
                    user_login_failed.send(sender=__name__, credentials={'username': identificador_usuario}, request=request)
     
-               if failures >= 5:
+     
+               if failures >= settings.SSO_MAX_LOGIN_ATTEMPTS:
                    self.registrar_incidente_seguridad("Múltiples intentos de autenticación fallidos.", identificador_usuario, audit_data, request)
                    raise Exception("Tu cuenta ha sido bloqueada temporalmente por seguridad. Intenta en 5 minutos.")
                
@@ -93,7 +102,8 @@ class ClienteService:
                        identificador_usuario, 
                        False, 
                        audit_data, 
-                       "ACCOUNT_ALREADY_LINKED",
+  
+                       MotivoFalloAuth.ACCOUNT_ALREADY_LINKED.value,
                        request
                    )
                    raise Exception("ERROR_USER_ALREADY_LINKED")
@@ -102,8 +112,15 @@ class ClienteService:
            
            consent_token = f"CONSENT-{secrets.token_urlsafe(24)}"
            
-           cache.set(f"sso_consent_user:{consent_token}", identificador_usuario, timeout=300) 
-           cache.set(f"sso_consent_rol:{consent_token}", desc_tipo or "estudiante", timeout=300)
+           cache.set(f"sso_consent_user:{consent_token}", identificador_usuario, timeout=settings.SSO_CONSENT_TIMEOUT_SECONDS) 
+    
+           cache.set(f"sso_consent_rol:{consent_token}", desc_tipo or "invitado", timeout=settings.SSO_CONSENT_TIMEOUT_SECONDS)
+           cache.set(f"sso_consent_start:{consent_token}", time.time(), timeout=settings.SSO_CONSENT_TIMEOUT_SECONDS)
+
+          
+           if audit_data.get('correlation_id'):
+               cache.set(f"sso_consent_cid:{consent_token}", audit_data.get('correlation_id'), timeout=settings.SSO_CONSENT_TIMEOUT_SECONDS)
+
            return consent_token
     
     def generar_ticket_autorizacion(self, client_id: str, consent_token: str, campos_aprobados: list = None, request=None) -> str:
@@ -111,6 +128,9 @@ class ClienteService:
 
         identificador_usuario = cache.get(f"sso_consent_user:{consent_token}")
         rol_usuario = cache.get(f"sso_consent_rol:{consent_token}")
+
+  
+        tiempo_inicio_sesion = cache.get(f"sso_consent_start:{consent_token}") or time.time()
         
         if not identificador_usuario:
             raise Exception("Sesión de autorización expirada o inválida. Por favor, vuelva a iniciar sesión.")
@@ -138,31 +158,61 @@ class ClienteService:
             cliente=cliente, 
             identificador_usuario=identificador_usuario, 
             codigo=ticket, 
-            minutos_validez=5, 
+            # minutos_validez=5, 
+            minutos_validez=settings.SSO_TICKET_LIFETIME_MINUTES,
             scopes=campos_aprobados,
             usos=1
         )
         
-        cache.set(f"sso_ticket:{ticket}", identificador_usuario, timeout=300)
-        if audit_data.get('correlation_id'):
-            cache.set(f"sso_ticket_cid:{ticket}", audit_data.get('correlation_id'), timeout=300)
+  
+        tiempo_cache = settings.SSO_TICKET_LIFETIME_MINUTES * 60
+        cache.set(f"sso_ticket:{ticket}", identificador_usuario, timeout=tiempo_cache)
 
-        LogAuditoria.objects.create(
-            ip_origen=anonymize_ip(audit_data.get("ip", "0.0.0.0")),
-            correlation_id=audit_data.get("correlation_id") or uuid.uuid4(),
-            user_agent=audit_data.get("user_agent", ""),
-            origin_header=audit_data.get("origin", ""),
-            session_id=audit_data.get("session_id") or "API_SIN_SESION",
-            operacion_nombre="GENERACION_TICKET_SSO",
-            event_type="EVT-02",
-            categoria=CategoriaEvento.AUTH,
-            nivel_riesgo=NivelRiesgo.INFO,
-            user_id_hash=hmac_user_id(identificador_usuario),
-            auth_method="SSO_TOKEN",
-            attempt_count=0,
-            token_issued=True,
-            token_expiry_utc=timezone.now() + timezone.timedelta(minutes=5),
-            tuvo_error=False
+     
+        cache.set(f"sso_ticket_start:{ticket}", tiempo_inicio_sesion, timeout=tiempo_cache)
+
+        if audit_data.get('correlation_id'):
+            
+            cache.set(f"sso_ticket_cid:{ticket}", audit_data.get('correlation_id'), timeout=tiempo_cache)
+
+        # LogAuditoria.objects.create(
+        #     ip_origen=anonymize_ip(audit_data.get("ip", "0.0.0.0")),
+        #     correlation_id=audit_data.get("correlation_id") or uuid.uuid4(),
+        #     user_agent=audit_data.get("user_agent", ""),
+        #     origin_header=audit_data.get("origin", ""),
+        #     session_id=audit_data.get("session_id") or "API_SIN_SESION",
+        #     operacion_nombre="GENERACION_TICKET_SSO",
+        #     event_type="EVT-02",
+        #     categoria=CategoriaEvento.AUTH,
+        #     nivel_riesgo=NivelRiesgo.INFO,
+        #     user_id_hash=hmac_user_id(identificador_usuario),
+        #     auth_method="SSO_TOKEN",
+        #     attempt_count=0,
+        #     token_issued=True,
+        #     token_expiry_utc=timezone.now() + timezone.timedelta(minutes=5),
+        #     tuvo_error=False
+        # )
+        paquete_ticket = {
+            "usuario_id": None,
+            "ip_origen": anonymize_ip(audit_data.get("ip", "0.0.0.0")),
+            "correlation_id": str(audit_data.get("correlation_id") or uuid.uuid4()),
+            "user_agent": audit_data.get("user_agent", ""),
+            "origin_header": audit_data.get("origin", ""),
+            "session_id": audit_data.get("session_id") or "API_SIN_SESION",
+            "operacion_nombre": "GENERACION_TICKET_SSO",
+            "event_type": EventoAuditoria.EVT_02_LOGIN_SUCCESS.value,
+            "categoria": CategoriaEvento.AUTH.value,
+            "nivel_riesgo": NivelRiesgo.INFO.value, 
+            "user_id_hash": hmac_user_id(identificador_usuario),
+            "auth_method": "SSO_TOKEN",
+            "attempt_count": 0,
+            "token_issued": True,
+            "token_expiry_utc": (timezone.now() + timezone.timedelta(minutes=settings.SSO_TICKET_LIFETIME_MINUTES)).isoformat(),
+            "tuvo_error": False
+        }
+
+        transaction.on_commit(
+            lambda: tarea_guardar_log_auditoria.delay(paquete_ticket)
         )
 
         if request:
@@ -188,18 +238,29 @@ class ClienteService:
             if not permitido:
                 raise Exception(f"Límite excedido: {consumo}/{cliente.limite_peticiones_hora} peticiones/hora.")
 
-            identificador_real, scopes = self.consumir_ticket(ticket, cliente=cliente)
+           
+            identificador_real, scopes = self.consumir_ticket(ticket, cliente=cliente, audit_data=audit_data)
+
+            
+            tiempo_inicio = time.time()
 
             data = self.simular_consulta_informix(cliente, identificador_real, scopes)
 
-            self.registrar_transferencia_datos(cliente, identificador_real, data, audit_data, request)
+            
+            tiempo_fin = time.time()
+            duracion_real_ms = int((tiempo_fin - tiempo_inicio) * 1000)
+
+            
+           
+            self.registrar_transferencia_datos(cliente, identificador_real, data, audit_data, request, duracion_ms=duracion_real_ms)
+
             return data
 
         except Exception as e:
             self.registrar_incidente_seguridad(str(e), ticket, audit_data, request)
             raise e    
 
-    def consumir_ticket(self, ticket: str, cliente=None) -> str:
+    def consumir_ticket(self, ticket: str, cliente=None, audit_data: dict = None) -> tuple:
         auth_obj = self.repository.obtener_codigo_valido(ticket)
         if not auth_obj or not auth_obj.es_valido:
             raise Exception("El código de autorización es inválido, superó su límite de usos o expiró.")
@@ -212,13 +273,35 @@ class ClienteService:
                 auth_obj.activo = False
             auth_obj.save()
 
-
             identificador_real = cache.get(f"sso_ticket:{ticket}")
-
             correlation_id_original = cache.get(f"sso_ticket_cid:{ticket}")
 
             if not identificador_real:
                 raise Exception("El código expiró o no tiene contexto de identidad asociado.")
+
+           
+            correlation_header = audit_data.get('correlation_id') if audit_data else None
+
+            
+            if not correlation_header or str(correlation_header) != str(correlation_id_original):
+                
+                auth_obj.activo = False
+                auth_obj.save()
+                cache.delete(f"sso_ticket:{ticket}")
+                cache.delete(f"sso_ticket_cid:{ticket}")
+                cache.delete(f"sso_ticket_start:{ticket}")
+                
+                
+                self.registrar_cierre_sesion(
+                    identificador_usuario=identificador_real,
+                    audit_data=audit_data, 
+                    close_reason=MotivoCierreSesion.FORCED_TERMINATION.value,
+                    token_revoked=True,
+                    duracion_segundos=0
+                )
+                
+               
+                raise Exception("Violación de Seguridad (LOG-01): El Correlation-ID enviado falta o no coincide con la sesión original.")
 
          
             if cliente:
@@ -227,14 +310,23 @@ class ClienteService:
             if not auth_obj.activo:
                 cache.delete(f"sso_ticket:{ticket}")
                 cache.delete(f"sso_ticket_cid:{ticket}")
+                
+                tiempo_inicio_sesion = cache.get(f"sso_ticket_start:{ticket}")
+                duracion = int(time.time() - tiempo_inicio_sesion) if tiempo_inicio_sesion else 0
+
+          
+
                 self.registrar_cierre_sesion(
                     identificador_usuario=identificador_real,
-                    audit_data={'correlation_id': correlation_id_original},
-                    close_reason="FORCED_TERMINATION",
+           
+                    audit_data=audit_data,
+                    close_reason=MotivoCierreSesion.FORCED_TERMINATION.value,
                     token_revoked=True,
+                    duracion_segundos=duracion
                 )
+            
+            # return identificador_real, scopes_aprobados, correlation_id_original
             return identificador_real, scopes_aprobados
-
     # --- LÓGICA DE VALIDACIÓN ---
 
     def validar_solicitud_sso(self, client_id: str, redirect_uri: str):
@@ -412,8 +504,10 @@ class ClienteService:
                         'source_origin': audit_data.get('ip', 'ADMIN_PANEL'),
                         'expected_origin': 'SSO_INTERNAL_ADMIN',
                         'raw_payload_hash': 'ADMIN_CHANGE_BYPASS',
-                        'severity': 'HIGH',
-                        'action_taken': 'LOGGED_ONLY',
+                        # 'severity': 'HIGH',
+                        # 'action_taken': 'LOGGED_ONLY',
+                        'severity': SeveridadAlerta.HIGH.value,
+                        'action_taken': AccionTomadaAlerta.LOGGED_ONLY.value,
                         'error_detalle': f"Modificación: {', '.join(detalles_cambio)}"
                     }
                     # self.registrar_incidente_seguridad(f"MODIFICACIÓN ADMINISTRATIVA SENSIBLE: {cliente_actual.nombre}", "ADMIN_PANEL", datos_audit)
@@ -451,24 +545,50 @@ class ClienteService:
             cliente.api_key = nueva_api_key
             cliente.save()
 
-            LogAuditoria.objects.create(
-                ip_origen=anonymize_ip(audit_data.get('ip', '0.0.0.0')),
-                user_agent=audit_data.get('user_agent', ''),
-                operacion_nombre='ROTACION_API_KEY',
-                operacion_tipo='mutation',
-                event_type=EventoAuditoria.EVT_04_SECURITY_ALERT,
-                categoria=CategoriaEvento.SEGURIDAD,
-                nivel_riesgo=NivelRiesgo.CRITICO,
-                error_detalle=f"Rotación manual de credenciales para el sistema: {cliente.nombre}",
-                alert_subtype="API_KEY_ROTATION",
-                source_origin="ADMIN_PANEL",
-                expected_origin="ADMIN_PANEL",
-                raw_payload_hash="MANUAL_ROTATION",
-                severity="HIGH",
-                action_taken="CREDENTIALS_ROTATED",
-                query_graphql=f"Mutation regenerarApiKeyCliente(clienteId: '{cliente_id}')",
-                tuvo_error=False
+            # LogAuditoria.objects.create(
+            #     ip_origen=anonymize_ip(audit_data.get('ip', '0.0.0.0')),
+            #     user_agent=audit_data.get('user_agent', ''),
+            #     operacion_nombre='ROTACION_API_KEY',
+            #     operacion_tipo='mutation',
+            #     event_type=EventoAuditoria.EVT_04_SECURITY_ALERT,
+            #     categoria=CategoriaEvento.SEGURIDAD,
+            #     nivel_riesgo=NivelRiesgo.CRITICO,
+            #     error_detalle=f"Rotación manual de credenciales para el sistema: {cliente.nombre}",
+            #     alert_subtype="API_KEY_ROTATION",
+            #     source_origin="ADMIN_PANEL",
+            #     expected_origin="ADMIN_PANEL",
+            #     raw_payload_hash="MANUAL_ROTATION",
+            #     severity="HIGH",
+            #     action_taken="CREDENTIALS_ROTATED",
+            #     query_graphql=f"Mutation regenerarApiKeyCliente(clienteId: '{cliente_id}')",
+            #     tuvo_error=False
+            # )
+            paquete_rotacion = {
+                "usuario_id": None,
+                "ip_origen": anonymize_ip(audit_data.get('ip', '0.0.0.0')),
+                "correlation_id": str(audit_data.get('correlation_id') or uuid.uuid4()),
+                "user_agent": audit_data.get('user_agent', ''),
+                "origin_header": audit_data.get('origin', ''),
+                "operacion_nombre": 'ROTACION_API_KEY',
+                "operacion_tipo": 'mutation',
+                "event_type": EventoAuditoria.EVT_04_SECURITY_ALERT.value,
+                "categoria": CategoriaEvento.SEGURIDAD.value,
+                "nivel_riesgo": NivelRiesgo.CRITICO.value,
+                "error_detalle": f"Rotación manual de credenciales para el sistema: {cliente.nombre}",
+                "alert_subtype": "API_KEY_ROTATION",
+                "source_origin": "ADMIN_PANEL",
+                "expected_origin": "ADMIN_PANEL",
+                "raw_payload_hash": "MANUAL_ROTATION",
+                "severity": SeveridadAlerta.HIGH.value, 
+                "action_taken": AccionTomadaAlerta.LOGGED_ONLY.value,
+                "query_graphql": f"Mutation regenerarApiKeyCliente(clienteId: '{cliente_id}')",
+                "tuvo_error": False
+            }
+
+            transaction.on_commit(
+                lambda: tarea_guardar_log_auditoria.delay(paquete_rotacion)
             )
+
             if request:
                 request._auditoria_ya_registrada = True
             return nueva_api_key
@@ -496,132 +616,272 @@ class ClienteService:
     # --- MÉTODOS DE AUDITORÍA (Encapsulados) ---
 
     def registrar_incidente_seguridad(self, msj_error: str, identificador_usuario: str, audit_data: dict, request=None):
-        LogAuditoria.objects.create(
-            ip_origen=anonymize_ip(audit_data.get('ip', '0.0.0.0')),
-            correlation_id=audit_data.get('correlation_id') or uuid.uuid4(),
-            user_agent=audit_data.get('user_agent', ''),
-            origin_header=audit_data.get('origin', ''),
-            operacion_nombre='consultar_usuario_externo_RECHAZADO',
-            event_type='EVT-04',
-            alert_code=audit_data.get('alert_subtype', 'SECURITY_ALERT'),
-            alert_subtype=audit_data.get('alert_subtype', 'SCHEMA_VIOLATION'),
-            source_origin=audit_data.get('source_origin') or audit_data.get('origin') or 'ADMIN_PANEL',
-            expected_origin='CONFIGURACION_SISTEMA_LOCAL',
-            raw_payload_hash=stable_payload_hash({"identificador": identificador_usuario, "error": msj_error}),
-            severity='CRITICAL',
-            action_taken='ACCESS_BLOCKED',
-            operacion_tipo='query',
-            query_graphql=f"Intento de consulta de identificador: {identificador_usuario}",
-            nivel_riesgo=NivelRiesgo.CRITICO,
-            categoria=CategoriaEvento.SEGURIDAD,
-            tuvo_error=True,
-            error_detalle=msj_error,
-            requiere_revision=True
+        # LogAuditoria.objects.create(
+        #     ip_origen=anonymize_ip(audit_data.get('ip', '0.0.0.0')),
+        #     correlation_id=audit_data.get('correlation_id') or uuid.uuid4(),
+        #     user_agent=audit_data.get('user_agent', ''),
+        #     origin_header=audit_data.get('origin', ''),
+        #     operacion_nombre='consultar_usuario_externo_RECHAZADO',
+        #     event_type='EVT-04',
+        #     alert_code=audit_data.get('alert_subtype', 'SECURITY_ALERT'),
+        #     alert_subtype=audit_data.get('alert_subtype', 'SCHEMA_VIOLATION'),
+        #     source_origin=audit_data.get('source_origin') or audit_data.get('origin') or 'ADMIN_PANEL',
+        #     expected_origin='CONFIGURACION_SISTEMA_LOCAL',
+        #     raw_payload_hash=stable_payload_hash({"identificador": identificador_usuario, "error": msj_error}),
+        #     severity='CRITICAL',
+        #     action_taken='ACCESS_BLOCKED',
+        #     operacion_tipo='query',
+        #     query_graphql=f"Intento de consulta de identificador: {identificador_usuario}",
+        #     nivel_riesgo=NivelRiesgo.CRITICO,
+        #     categoria=CategoriaEvento.SEGURIDAD,
+        #     tuvo_error=True,
+        #     error_detalle=msj_error,
+        #     requiere_revision=True
+        # )
+        paquete_incidente = {
+            "usuario_id": None,
+            "ip_origen": anonymize_ip(audit_data.get('ip', '0.0.0.0')),
+            "correlation_id": str(audit_data.get('correlation_id') or uuid.uuid4()),
+            "user_agent": audit_data.get('user_agent', ''),
+            "origin_header": audit_data.get('origin', ''),
+            "operacion_nombre": 'CONSULTA_EXTERNA_RECHAZADA',
+            "event_type": EventoAuditoria.EVT_04_SECURITY_ALERT.value, 
+            "alert_code": audit_data.get('alert_subtype', 'SECURITY_ALERT'),
+            "alert_subtype": audit_data.get('alert_subtype', 'SCHEMA_VIOLATION'),
+            "source_origin": audit_data.get('source_origin') or audit_data.get('origin') or 'ADMIN_PANEL',
+            "expected_origin": 'CONFIGURACION_SISTEMA_LOCAL',
+            "raw_payload_hash": stable_payload_hash({"identificador": identificador_usuario, "error": msj_error}),
+            "severity": SeveridadAlerta.CRITICAL.value, 
+            "action_taken": AccionTomadaAlerta.ACCESS_BLOCKED.value, 
+            "operacion_tipo": 'query',
+            "query_graphql": f"Intento de consulta de identificador: {identificador_usuario}",
+            "nivel_riesgo": NivelRiesgo.CRITICO.value, 
+            "categoria": CategoriaEvento.SEGURIDAD.value, 
+            "tuvo_error": True,
+            "error_detalle": msj_error,
+            "requiere_revision": True
+        }
+        transaction.on_commit(
+            lambda: tarea_guardar_log_auditoria.delay(paquete_incidente)
         )
+
         if request:
             request._auditoria_ya_registrada = True
 
     # def registrar_transferencia_datos(self, cliente, identificador_usuario: str, data: dict, audit_data: dict):
-    def registrar_transferencia_datos(self, cliente, identificador_usuario: str, data: dict, audit_data: dict, request=None):
+    def registrar_transferencia_datos(self, cliente, identificador_usuario: str, data: dict, audit_data: dict, request=None, duracion_ms: int = 0):
         config = cliente.configuracion_retorno or {}
-        LogAuditoria.objects.create(
-            usuario=None,
-            ip_origen=anonymize_ip(audit_data.get("ip", "0.0.0.0")),
-            correlation_id=audit_data.get("correlation_id") or uuid.uuid4(),
-            user_agent=audit_data.get("user_agent", ""),
-            origin_header=audit_data.get("origin", ""),
-            operacion_nombre="TRANSFERENCIA_DATOS_USUARIO",
-            event_type="EVT-03",
-            operacion_tipo="query",
-            query_graphql=f"Transferencia autorizada para {identificador_usuario}",
-            variables_json={"campos": list(data.keys())},
-            user_id_hash=hmac_user_id(identificador_usuario),
-            data_categories=list(data.keys()),
-            payload_size_bytes=len(str(data).encode("utf-8")),
-            destination_endpoint=str((cliente.urls_devolucion_llamada or [""])[0]),
-            http_status_code=200,
-            transfer_duration_ms=0,
-            nivel_riesgo=NivelRiesgo.INFO,
-            categoria=CategoriaEvento.DATA_READ,
-            consent_reference=str(config.get("consent_reference", "")),
-            convention_clause=str(config.get("convention_clause", "")),
-            tuvo_error=False,
+        # LogAuditoria.objects.create(
+        #     usuario=None,
+        #     ip_origen=anonymize_ip(audit_data.get("ip", "0.0.0.0")),
+        #     correlation_id=audit_data.get("correlation_id") or uuid.uuid4(),
+        #     user_agent=audit_data.get("user_agent", ""),
+        #     origin_header=audit_data.get("origin", ""),
+        #     operacion_nombre="TRANSFERENCIA_DATOS_USUARIO",
+        #     event_type="EVT-03",
+        #     operacion_tipo="query",
+        #     query_graphql=f"Transferencia autorizada para {identificador_usuario}",
+        #     variables_json={"campos": list(data.keys())},
+        #     user_id_hash=hmac_user_id(identificador_usuario),
+        #     data_categories=list(data.keys()),
+        #     payload_size_bytes=len(str(data).encode("utf-8")),
+        #     destination_endpoint=str((cliente.urls_devolucion_llamada or [""])[0]),
+        #     http_status_code=200,
+        #     transfer_duration_ms=0,
+        #     nivel_riesgo=NivelRiesgo.INFO,
+        #     categoria=CategoriaEvento.DATA_READ,
+        #     consent_reference=str(config.get("consent_reference", "")),
+        #     convention_clause=str(config.get("convention_clause", "")),
+        #     tuvo_error=False,
+        # )
+        
+        paquete_auditoria = {
+            "usuario_id": None,
+            "ip_origen": anonymize_ip(audit_data.get("ip", "0.0.0.0")),
+            "correlation_id": str(audit_data.get("correlation_id") or uuid.uuid4()),
+            "user_agent": audit_data.get("user_agent", ""),
+            "origin_header": audit_data.get("origin", ""),
+            "operacion_nombre": "TRANSFERENCIA_DATOS_USUARIO",
+            "event_type": "EVT-03",
+            "operacion_tipo": "query",
+            "query_graphql": f"Transferencia autorizada para {identificador_usuario}",
+            "variables_json": {"campos": list(data.keys())},
+            "user_id_hash": hmac_user_id(identificador_usuario),
+            "data_categories": list(data.keys()),
+            "payload_size_bytes": len(str(data).encode("utf-8")),
+            "destination_endpoint": str((cliente.urls_devolucion_llamada or [""])[0]),
+            "http_status_code": 200,
+            "transfer_duration_ms": duracion_ms,
+            "nivel_riesgo": NivelRiesgo.INFO.value, 
+            "categoria": CategoriaEvento.DATA_READ.value, 
+            "consent_reference": str(config.get("consent_reference", "")),
+            "convention_clause": str(config.get("convention_clause", "")),
+            "tuvo_error": False,
+        }
+
+        # tarea_guardar_log_auditoria.delay(paquete_auditoria)
+        transaction.on_commit(
+            lambda: tarea_guardar_log_auditoria.delay(paquete_auditoria)
         )
+
         if request:
             request._auditoria_ya_registrada = True
 
     # def registrar_evento_autenticacion(self, identificador_usuario: str, success: bool, audit_data: dict, failure_reason: str = ""):
     def registrar_evento_autenticacion(self, identificador_usuario: str, success: bool, audit_data: dict, failure_reason: str = "", request=None):
-        LogAuditoria.objects.create(
-            ip_origen=anonymize_ip(audit_data.get("ip", "0.0.0.0")),
-            correlation_id=audit_data.get("correlation_id") or uuid.uuid4(),
-            user_agent=audit_data.get("user_agent", ""),
-            origin_header=audit_data.get("origin", ""),
-            session_id=audit_data.get("session_id") or "API_SIN_SESION",
-            operacion_nombre="AUTENTICACION_USUARIO",
-            event_type="EVT-02",
-            categoria=CategoriaEvento.AUTH,
-            nivel_riesgo=NivelRiesgo.INFO if success else NivelRiesgo.CRITICO,
-            user_id_hash=hmac_user_id(identificador_usuario),
-            auth_method="USERNAME_PASSWORD",
-            failure_reason="" if success else (failure_reason or "INVALID_CREDENTIALS"),
-            attempt_count=0 if success else 1,
-            token_issued=success,
-            token_expiry_utc=timezone.now() + timezone.timedelta(minutes=5) if success else None,
-            mfa_used=False,
-            tuvo_error=not success,
-            error_detalle="" if success else "Autenticación fallida."
+        expiracion = (timezone.now() + timezone.timedelta(minutes=settings.SSO_TICKET_LIFETIME_MINUTES)).isoformat() if success else None
+
+        # LogAuditoria.objects.create(
+        #     ip_origen=anonymize_ip(audit_data.get("ip", "0.0.0.0")),
+        #     correlation_id=audit_data.get("correlation_id") or uuid.uuid4(),
+        #     user_agent=audit_data.get("user_agent", ""),
+        #     origin_header=audit_data.get("origin", ""),
+        #     session_id=audit_data.get("session_id") or "API_SIN_SESION",
+        #     operacion_nombre="AUTENTICACION_USUARIO",
+        #     event_type="EVT-02",
+        #     categoria=CategoriaEvento.AUTH,
+        #     nivel_riesgo=NivelRiesgo.INFO if success else NivelRiesgo.CRITICO,
+        #     user_id_hash=hmac_user_id(identificador_usuario),
+        #     auth_method="USERNAME_PASSWORD",
+        #     failure_reason="" if success else (failure_reason or "INVALID_CREDENTIALS"),
+        #     attempt_count=0 if success else 1,
+        #     token_issued=success,
+        #     token_expiry_utc=timezone.now() + timezone.timedelta(minutes=5) if success else None,
+        #     mfa_used=False,
+        #     tuvo_error=not success,
+        #     error_detalle="" if success else "Autenticación fallida."
+        # )
+        paquete_auth = {
+            "usuario_id": None,
+            "ip_origen": anonymize_ip(audit_data.get("ip", "0.0.0.0")),
+            "correlation_id": str(audit_data.get("correlation_id") or uuid.uuid4()),
+            "user_agent": audit_data.get("user_agent", ""),
+            "origin_header": audit_data.get("origin", ""),
+            "session_id": audit_data.get("session_id") or "API_SIN_SESION",
+            "operacion_nombre": "AUTENTICACION_USUARIO",
+            "event_type": EventoAuditoria.EVT_02_LOGIN_SUCCESS.value, 
+            "categoria": CategoriaEvento.AUTH.value, 
+            "nivel_riesgo": NivelRiesgo.INFO.value if success else NivelRiesgo.CRITICO.value, 
+            "user_id_hash": hmac_user_id(identificador_usuario),
+            "auth_method": "USERNAME_PASSWORD",
+            "failure_reason": "" if success else (failure_reason or MotivoFalloAuth.INVALID_CREDENTIALS.value), 
+            "attempt_count": 0 if success else 1,
+            "token_issued": success,
+            "token_expiry_utc": expiracion,
+            "mfa_used": False,
+            "tuvo_error": not success,
+            "error_detalle": "" if success else "Autenticación fallida."
+        }
+
+        transaction.on_commit(
+            lambda: tarea_guardar_log_auditoria.delay(paquete_auth)
         )
+
         if request:
             request._auditoria_ya_registrada = True
 
     # def registrar_cierre_sesion(self, identificador_usuario: str, audit_data: dict, close_reason: str, token_revoked: bool):
-    def registrar_cierre_sesion(self, identificador_usuario: str, audit_data: dict, close_reason: str, token_revoked: bool, request=None):
-        LogAuditoria.objects.create(
-            ip_origen=anonymize_ip(audit_data.get("ip", "0.0.0.0")),
-            correlation_id=audit_data.get("correlation_id") or uuid.uuid4(),
-            user_agent=audit_data.get("user_agent", ""),
-            origin_header=audit_data.get("origin", ""),
-            session_id=audit_data.get("session_id") or "API_SIN_SESION",
-            operacion_nombre="CIERRE_SESION_USUARIO",
-            event_type="EVT-05",
-            categoria=CategoriaEvento.AUTH,
-            nivel_riesgo=NivelRiesgo.INFO,
-            user_id_hash=hmac_user_id(identificador_usuario),
-            session_duration_seconds=0,
-            close_reason=close_reason,
-            token_revoked=token_revoked,
-            tuvo_error=False
+    def registrar_cierre_sesion(self, identificador_usuario: str, audit_data: dict, close_reason: str, token_revoked: bool, request=None, duracion_segundos: int = 0):
+        # LogAuditoria.objects.create(
+        #     ip_origen=anonymize_ip(audit_data.get("ip", "0.0.0.0")),
+        #     correlation_id=audit_data.get("correlation_id") or uuid.uuid4(),
+        #     user_agent=audit_data.get("user_agent", ""),
+        #     origin_header=audit_data.get("origin", ""),
+        #     session_id=audit_data.get("session_id") or "API_SIN_SESION",
+        #     operacion_nombre="CIERRE_SESION_USUARIO",
+        #     event_type="EVT-05",
+        #     categoria=CategoriaEvento.AUTH,
+        #     nivel_riesgo=NivelRiesgo.INFO,
+        #     user_id_hash=hmac_user_id(identificador_usuario),
+        #     session_duration_seconds=0,
+        #     close_reason=close_reason,
+        #     token_revoked=token_revoked,
+        #     tuvo_error=False
+        # )
+        paquete_cierre = {
+            "usuario_id": None,
+            "ip_origen": anonymize_ip(audit_data.get("ip", "0.0.0.0")),
+            "correlation_id": str(audit_data.get("correlation_id") or uuid.uuid4()),
+            "user_agent": audit_data.get("user_agent", ""),
+            "origin_header": audit_data.get("origin", ""),
+            "session_id": audit_data.get("session_id") or "API_SIN_SESION",
+            "operacion_nombre": "CIERRE_SESION_USUARIO",
+            "event_type": EventoAuditoria.EVT_05_SESSION_END.value, 
+            "categoria": CategoriaEvento.AUTH.value, 
+            "nivel_riesgo": NivelRiesgo.INFO.value, 
+            "user_id_hash": hmac_user_id(identificador_usuario),
+            # "session_duration_seconds": 0,
+            "session_duration_seconds": duracion_segundos,
+            "close_reason": close_reason,
+            "token_revoked": token_revoked,
+            "tuvo_error": False
+        }
+        transaction.on_commit(
+            lambda: tarea_guardar_log_auditoria.delay(paquete_cierre)
         )
         if request:
             request._auditoria_ya_registrada = True
 
     def rechazar_autorizacion(self, client_id: str, consent_token: str, request=None) -> bool:
         audit_data = self._extraer_auditoria(request)
-        identificador_usuario = cache.get(f"sso_consent:{consent_token}")
+        # identificador_usuario = cache.get(f"sso_consent:{consent_token}")
+        identificador_usuario = cache.get(f"sso_consent_user:{consent_token}")
+
+        correlation_id_original = cache.get(f"sso_consent_cid:{consent_token}")
         
+        tiempo_inicio_sesion = cache.get(f"sso_consent_start:{consent_token}")
+        duracion = int(time.time() - tiempo_inicio_sesion) if tiempo_inicio_sesion else 0
+
         # Revocación activa del token (Exigencia del EVT-05)
         if identificador_usuario:
-            cache.delete(f"sso_consent:{consent_token}")
+            cache.delete(f"sso_consent_user:{consent_token}")
+            cache.delete(f"sso_consent_rol:{consent_token}")
+            cache.delete(f"sso_consent_cid:{consent_token}") 
+            cache.delete(f"sso_consent_start:{consent_token}") 
+
+
 
         user_id_hash = hmac_user_id(identificador_usuario) if identificador_usuario else "0000000000000000000000000000000000000000000000000000000000000000"
         
         # CUMPLIMIENTO ESTRICTO DE SECCIÓN 3.5 (EVT-05)
-        LogAuditoria.objects.create(
-            ip_origen=anonymize_ip(audit_data.get("ip", "0.0.0.0")),
-            correlation_id=audit_data.get("correlation_id") or uuid.uuid4(),
-            user_agent=audit_data.get("user_agent", ""),
-            origin_header=audit_data.get("origin", ""),
-            session_id=audit_data.get("session_id") or "API_SIN_SESION",
-            operacion_nombre="SESSION_END", 
-            event_type="EVT-05", 
-            categoria=CategoriaEvento.AUTH,
-            nivel_riesgo=NivelRiesgo.INFO,
-            user_id_hash=user_id_hash,
-            session_duration_seconds=0, 
-            close_reason="USER_LOGOUT", 
-            token_revoked=True,        
-            tuvo_error=False
+        # LogAuditoria.objects.create(
+        #     ip_origen=anonymize_ip(audit_data.get("ip", "0.0.0.0")),
+        #     correlation_id=audit_data.get("correlation_id") or uuid.uuid4(),
+        #     user_agent=audit_data.get("user_agent", ""),
+        #     origin_header=audit_data.get("origin", ""),
+        #     session_id=audit_data.get("session_id") or "API_SIN_SESION",
+        #     operacion_nombre="SESSION_END", 
+        #     event_type="EVT-05", 
+        #     categoria=CategoriaEvento.AUTH,
+        #     nivel_riesgo=NivelRiesgo.INFO,
+        #     user_id_hash=user_id_hash,
+        #     session_duration_seconds=0, 
+        #     close_reason="USER_LOGOUT", 
+        #     token_revoked=True,        
+        #     tuvo_error=False
+        # )
+        paquete_rechazo = {
+            "usuario_id": None,
+            "ip_origen": anonymize_ip(audit_data.get("ip", "0.0.0.0")),
+            # "correlation_id": str(audit_data.get("correlation_id") or uuid.uuid4()),
+            "correlation_id": str(correlation_id_original or audit_data.get("correlation_id") or uuid.uuid4()),
+            "user_agent": audit_data.get("user_agent", ""),
+            "origin_header": audit_data.get("origin", ""),
+            "session_id": audit_data.get("session_id") or "API_SIN_SESION",
+            "operacion_nombre": "SESSION_END", 
+            "event_type": EventoAuditoria.EVT_05_SESSION_END.value,
+            "categoria": CategoriaEvento.AUTH.value, 
+            "nivel_riesgo": NivelRiesgo.INFO.value, 
+            "user_id_hash": user_id_hash,
+            # "session_duration_seconds": 0, 
+            "session_duration_seconds": duracion,
+            "close_reason": MotivoCierreSesion.USER_LOGOUT.value, 
+            "token_revoked": True,        
+            "tuvo_error": False
+        }
+
+        transaction.on_commit(
+            lambda: tarea_guardar_log_auditoria.delay(paquete_rechazo)
         )
 
         if request:

@@ -138,6 +138,15 @@ AUTHENTICATION_BACKENDS = [
     'django.contrib.auth.backends.ModelBackend',
 ]
 
+# ─── Configuración Core del SSO (Especificaciones de Seguridad) ───
+SSO_MAX_LOGIN_ATTEMPTS = int(os.getenv("SSO_MAX_LOGIN_ATTEMPTS", 5)) # Para el bloqueo
+SSO_TICKET_LIFETIME_MINUTES = int(os.getenv("SSO_TICKET_LIFETIME_MINUTES", 5)) # Duración del código de autorización
+SSO_CONSENT_TIMEOUT_SECONDS = int(os.getenv("SSO_CONSENT_TIMEOUT_SECONDS", 300)) # Tiempo para canjear en Redis
+
+# ✅ NUEVO: Orígenes del sistema dinámicos
+SSO_IFRAME_ORIGIN = os.getenv("SSO_IFRAME_ORIGIN", "http://localhost:8000")
+DEFAULT_PORTAL_DOMAIN = os.getenv("DEFAULT_PORTAL_DOMAIN", "localhost")
+
 # ─── Configuración de Logs de Django ──────────────────────────────
 LOGGING = {
     'version': 1,
