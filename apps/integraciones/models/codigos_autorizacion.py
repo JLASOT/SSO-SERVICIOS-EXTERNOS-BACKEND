@@ -20,7 +20,8 @@ class CodigoAutorizacion(models.Model):
     usos_permitidos = models.IntegerField(default=1)
     usos_actuales = models.IntegerField(default=0)
     
-    expira_en = models.DateTimeField()
+    # expira_en = models.DateTimeField()
+    expira_en = models.DateTimeField(db_index=True)
     activo = models.BooleanField(default=True)
     
     

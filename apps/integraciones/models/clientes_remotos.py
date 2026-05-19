@@ -80,7 +80,6 @@ class VinculoSsoUsuario(models.Model):
         db_table = 'vinculos_sso_usuarios'
         verbose_name = 'Vínculo SSO de Usuario'
         verbose_name_plural = 'Vínculos SSO de Usuarios'
-        # Esto asegura a nivel de base de datos que la FICCT nunca tenga 2 veces al mismo Juan
         unique_together = ('cliente', 'usuario_hash')
 
     def __str__(self):

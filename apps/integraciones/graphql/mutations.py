@@ -19,7 +19,6 @@ class SsoAuthMutations:
             request = info.context["request"]
             ip = request.META.get("REMOTE_ADDR", "")
 
-            # ① Validación Turnstile ANTES de cualquier lógica de negocio
             TurnstileService().verificar_token(
                 token=input.cf_turnstile_response,
                 ip_remota=ip

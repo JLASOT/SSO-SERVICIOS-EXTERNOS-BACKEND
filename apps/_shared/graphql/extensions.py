@@ -305,8 +305,15 @@ class AuditoriaExtension(SchemaExtension):
             )
 
             # ✅ 1. Clasificación Estratégica
+            
+            # if tuvo_error or nivel == 3:
+            #     tipo_evento = EventoAuditoria.EVT_04_SECURITY_ALERT.value
             if tuvo_error or nivel == 3:
                 tipo_evento = EventoAuditoria.EVT_04_SECURITY_ALERT.value
+                # 👇 ESTA ES LA LÍNEA MÁGICA QUE ARREGLA EL ERROR DE CELERY
+                from apps.auditoria.models import NivelRiesgo # Import local para evitar ciclos
+                nivel = NivelRiesgo.CRITICO.value
+                
             elif 'infosolicitudsso' in op_name:
                 tipo_evento = EventoAuditoria.EVT_01_IFRAME_LOAD.value
             elif 'autenticaridentidad' in op_name or 'generarcodigosso' in op_name:
@@ -320,7 +327,8 @@ class AuditoriaExtension(SchemaExtension):
             # ✅ 2. Generación de Metadata según el Evento
             if tipo_evento == EventoAuditoria.EVT_01_IFRAME_LOAD.value:
                 extra_fields = {
-                    'source_domain': audit_data.get('origin') or settings.DEFAULT_PORTAL_DOMAIN,
+                    # 'source_domain': audit_data.get('origin') or settings.DEFAULT_PORTAL_DOMAIN,
+                    'source_domain': audit_data.get('origin') or 'ORIGEN_DESCONOCIDO',
                     'iframe_origin': settings.SSO_IFRAME_ORIGIN,
                     'render_status': RenderStatusIframe.SUCCESS.value,
                     'csp_violation': False,
@@ -339,7 +347,8 @@ class AuditoriaExtension(SchemaExtension):
                     'alert_subtype': SubtipoAlerta.SCHEMA_VIOLATION.value if tuvo_error else SubtipoAlerta.UNAUTHORIZED_DATA_REQUEST.value,
                     'severity': SeveridadAlerta.CRITICAL.value if nivel == 3 else SeveridadAlerta.MEDIUM.value,
                     'source_origin': audit_data.get('origin') or 'UNKNOWN_ORIGIN',
-                    'expected_origin': settings.DEFAULT_PORTAL_DOMAIN,
+                    # 'expected_origin': settings.DEFAULT_PORTAL_DOMAIN,
+                    'expected_origin': 'DOMINIO_DEL_CLIENTE_AUTORIZADO',
                     'raw_payload_hash': 'NO_PAYLOAD_GENERATED',
                     'action_taken': AccionTomadaAlerta.LOGGED_ONLY.value,
                 }

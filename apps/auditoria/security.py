@@ -50,14 +50,10 @@ def stable_payload_hash(payload: Any) -> str:
 
 
 def hmac_user_id(user_id: str) -> str:
-    # 🚨 NOTA: Si también quieres refactorizar tu variable de entorno en settings.py,
-    # deberías cambiar "STUDENT_HASH_SECRET" por "USER_HASH_SECRET".
-    # Por ahora lo dejaremos como está para no romper tu .env
-    # key = getattr(settings, "STUDENT_HASH_SECRET", settings.SECRET_KEY)
+
     key = getattr(settings, "USER_HASH_SECRET", settings.SECRET_KEY)
     digest = hmac.new(
         key=key.encode("utf-8"),
-        # 🚨 CAMBIO AQUÍ: student_id -> user_id
         msg=user_id.strip().encode("utf-8"),
         digestmod=hashlib.sha256,
     )

@@ -4,25 +4,23 @@ from pathlib import Path
 from corsheaders.defaults import default_headers
 from celery.schedules import crontab
 from datetime import timedelta
+from kombu import Exchange, Queue
 
-# BASE_DIR ahora apunta a la raíz: backend-template-django-strawberry
 BASE_DIR = Path(__file__).resolve().parent.parent.parent
 
 # --- SOLUCIÓN DEL ERROR DE LOGS ---
-# Esto crea la carpeta 'logs' en la raíz de tu proyecto si no existe.
 LOGS_DIR = BASE_DIR / "logs"
 LOGS_DIR.mkdir(parents=True, exist_ok=True)
 
 DEBUG = os.getenv("DJANGO_DEBUG", "False").lower() == "true"
 
-# Siempre se debe exigir un SECRET_KEY válido en el .env
 SECRET_KEY = os.getenv("DJANGO_SECRET_KEY")
 if not SECRET_KEY:
     raise ValueError("¡ERROR CRÍTICO! SECRET_KEY no está configurada en el entorno.")
 
 allowed_hosts_env = os.getenv("ALLOWED_HOSTS", "localhost,127.0.0.1")
 ALLOWED_HOSTS = [host.strip() for host in allowed_hosts_env.split(",") if host.strip()]
-# STUDENT_HASH_SECRET = os.getenv("STUDENT_HASH_SECRET", SECRET_KEY)
+
 USER_HASH_SECRET = os.getenv("USER_HASH_SECRET", SECRET_KEY)
 AUDIT_SEAL_SECRET = os.getenv("AUDIT_SEAL_SECRET", SECRET_KEY)
 
@@ -102,7 +100,7 @@ MEDIA_ROOT = BASE_DIR / "media"
 CORS_ALLOW_CREDENTIALS = True
 CORS_ALLOW_HEADERS = list(default_headers) + ["apollo-require-preflight", "x-correlation-id",]
 
-cors_env = os.getenv("CORS_ALLOWED_ORIGINS", "http://localhost:5173,http://127.0.0.1:5173")
+cors_env = os.getenv("CORS_ALLOWED_ORIGINS", "")
 CORS_ALLOWED_ORIGINS = [origin.strip() for origin in cors_env.split(",") if origin.strip()]
 
 csrf_env = os.getenv("CSRF_TRUSTED_ORIGINS", "http://localhost:5173,http://127.0.0.1:5173")
@@ -130,6 +128,17 @@ AXES_LOCKOUT_CALLABLE = 'apps.auditoria.utils.manejar_bloqueo_axes'
 # Bloqueamos por IP para proteger la red
 AXES_LOCKOUT_PARAMETERS = ["ip_address"]
 
+# AXES_META_PRECEDENCE_ORDER = [
+#     'HTTP_X_FORWARDED_FOR', 
+#     'REMOTE_ADDR',
+# ]
+
+# AXES_PROXY_COUNT = 2
+# AXES_IP_GETTER = 'apps.auditoria.utils.obtener_ip_cliente_axes'
+AXES_CLIENT_IP_CALLABLE = 'apps.auditoria.utils.obtener_ip_cliente_axes'
+
+AXES_TRUST_CONFIRMED_PROXY = True
+
 # base.py — añadir junto a las otras variables de seguridad
 TURNSTILE_SECRET_KEY = os.getenv("TURNSTILE_SECRET_KEY", "")
 
@@ -139,13 +148,13 @@ AUTHENTICATION_BACKENDS = [
 ]
 
 # ─── Configuración Core del SSO (Especificaciones de Seguridad) ───
-SSO_MAX_LOGIN_ATTEMPTS = int(os.getenv("SSO_MAX_LOGIN_ATTEMPTS", 5)) # Para el bloqueo
-SSO_TICKET_LIFETIME_MINUTES = int(os.getenv("SSO_TICKET_LIFETIME_MINUTES", 5)) # Duración del código de autorización
-SSO_CONSENT_TIMEOUT_SECONDS = int(os.getenv("SSO_CONSENT_TIMEOUT_SECONDS", 300)) # Tiempo para canjear en Redis
+SSO_MAX_LOGIN_ATTEMPTS = int(os.getenv("SSO_MAX_LOGIN_ATTEMPTS", 5)) 
+SSO_TICKET_LIFETIME_MINUTES = int(os.getenv("SSO_TICKET_LIFETIME_MINUTES", 5)) 
+SSO_CONSENT_TIMEOUT_SECONDS = int(os.getenv("SSO_CONSENT_TIMEOUT_SECONDS", 300)) 
 
-# ✅ NUEVO: Orígenes del sistema dinámicos
+
 SSO_IFRAME_ORIGIN = os.getenv("SSO_IFRAME_ORIGIN", "http://localhost:8000")
-DEFAULT_PORTAL_DOMAIN = os.getenv("DEFAULT_PORTAL_DOMAIN", "localhost")
+# DEFAULT_PORTAL_DOMAIN = os.getenv("DEFAULT_PORTAL_DOMAIN", "localhost")
 
 # ─── Configuración de Logs de Django ──────────────────────────────
 LOGGING = {
@@ -182,6 +191,13 @@ LOGGING = {
         },
     },
     'loggers': {
+        # -----> ESTO ES LO NUEVO QUE ESTAMOS AÑADIENDO <-----
+        'django.request': {
+            'handlers': ['consola'],
+            'level': 'ERROR',
+            'propagate': False,
+        },
+        # ----------------------------------------------------
         'django.security': {
             'handlers': ['archivo_seguridad', 'consola'],
             'level': 'WARNING',
@@ -203,9 +219,17 @@ CACHES = {
     }
 }
 
-CELERY_BROKER_URL = os.getenv("CELERY_BROKER_URL", "redis://127.0.0.1:6379/2")
+# CELERY_BROKER_URL = os.getenv("CELERY_BROKER_URL", "redis://127.0.0.1:6379/2")
+CELERY_BROKER_URL = os.getenv("CELERY_BROKER_URL", "")
 CELERY_RESULT_BACKEND = os.getenv("CELERY_RESULT_BACKEND", CELERY_BROKER_URL)
 CELERY_TIMEZONE = TIME_ZONE
+
+
+CELERY_TASK_ACKS_LATE = True
+CELERY_TASK_REJECT_ON_WORKER_LOST = True
+
+CELERY_TASK_CREATE_MISSING_QUEUES = False
+
 CELERY_BEAT_SCHEDULE = {
     "auditoria-verificar-cumplimiento-logs-diario": {
         "task": "auditoria.verificar_cumplimiento_logs_diario",
@@ -219,14 +243,17 @@ CELERY_BEAT_SCHEDULE = {
         "task": "auditoria.generar_reporte_logs_mensual",
         "schedule": crontab(day_of_month=1, hour=3, minute=0),
     },
+    'limpieza-tickets-sso-cada-hora': {
+        'task': 'sso.limpiar_tickets_zombis',
+        'schedule': crontab(minute=0),
+    }
 }
 
 
 AUDITORIA_RABBIT_URL = os.getenv('AUDITORIA_RABBIT_URL')
 AUDITORIA_RABBIT_QUEUE = os.getenv('AUDITORIA_RABBIT_QUEUE', 'auditoria_queue')
-# Apps cuyos modelos quieres auditar (captura antes/después automáticamente)
-# El paquete conecta signals pre_save y pre_delete a todos sus modelos
-AUDITORIA_SISTEMA_ORIGEN = 'servicio-externos'        # nombre el sistema que aparecerá en la auditoría (ej. 'seguimiento')
-AUDITORIA_APPS_MODELOS = ['integraciones',]        # nombre la app o apps cuyos modelos quieres auditar (ej. 'seguimiento','rrhh')
+
+AUDITORIA_SISTEMA_ORIGEN = 'servicio-externos' 
+AUDITORIA_APPS_MODELOS = ['integraciones',]       
 
 USE_MOCK_INFORMIX = True

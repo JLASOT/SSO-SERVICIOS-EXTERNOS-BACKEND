@@ -1,7 +1,7 @@
 import time
 
 import secrets
-from apps.auditoria.tasks import tarea_guardar_log_auditoria
+from apps.auditoria.tasks import tarea_guardar_log_auditoria, tarea_procesar_actualizacion_sso
 import uuid
 from django.utils import timezone
 from django.core.cache import cache
@@ -17,6 +17,7 @@ from django.db import IntegrityError
 # from django.contrib.auth.signals import user_login_failed
 from django.contrib.auth.signals import user_login_failed, user_logged_in
 from ..repository.identidad_repository import get_identidad_repository
+from apps.auditoria.utils import obtener_ip_cliente_axes
 
 
 
@@ -29,19 +30,63 @@ class ClienteService:
 
     # --- MÉTODO PRIVADO (CLEAN CODE) ---
     
+    # def _extraer_auditoria(self, request) -> dict:
+    #     """Centraliza la extracción de datos HTTP de forma segura para no ensuciar GraphQL"""
+    #     if not request:
+    #         return {}
+            
+    #     meta = getattr(request, 'META', {})
+    #     return {
+    #         'ip': meta.get('REMOTE_ADDR', '0.0.0.0'),
+    #         'user_agent': meta.get('HTTP_USER_AGENT', ''),
+    #         'correlation_id': meta.get('HTTP_X_CORRELATION_ID'),
+    #         'origin': meta.get('HTTP_ORIGIN', ''),
+    #         'referer': meta.get('HTTP_REFERER', '')
+    #     }
     def _extraer_auditoria(self, request) -> dict:
-        """Centraliza la extracción de datos HTTP de forma segura para no ensuciar GraphQL"""
+        """Centraliza la extracción de datos HTTP reflejando la verdad absoluta. Sin datos por defecto."""
         if not request:
             return {}
             
         meta = getattr(request, 'META', {})
+        
+        origen_real = meta.get('HTTP_ORIGIN') or meta.get('HTTP_REFERER') or ''
+        
+        origen_final = origen_real
+
+        if not origen_real:
+            try:
+                import json
+                from urllib.parse import urlparse
+                
+                body = json.loads(request.body)
+                variables = body.get('variables', {})
+                input_data = variables.get('input', {})
+                
+                redirect_uri = input_data.get('redirectUri') or variables.get('redirectUri', '')
+                
+                if redirect_uri:
+                    parsed_uri = urlparse(redirect_uri)
+                    if parsed_uri.netloc:
+                
+                        origen_final = f"{parsed_uri.scheme}://{parsed_uri.netloc} (Extraído de redirectUri)"
+            except Exception:
+                pass
+                
+        if not origen_final:
+            origen_final = "ORIGEN_NO_PROPORCIONADO"
+        
+        ip_real = obtener_ip_cliente_axes(request) if request else '0.0.0.0'
+
         return {
-            'ip': meta.get('REMOTE_ADDR', '0.0.0.0'),
+            # 'ip': meta.get('REMOTE_ADDR', '0.0.0.0'),
+            'ip': ip_real,
             'user_agent': meta.get('HTTP_USER_AGENT', ''),
             'correlation_id': meta.get('HTTP_X_CORRELATION_ID'),
-            'origin': meta.get('HTTP_ORIGIN', ''),
+            'origin': origen_final,
             'referer': meta.get('HTTP_REFERER', '')
         }
+    
     def _manejar_error_duplicado(self, nombre_sistema: str, request) -> str:
         """Centraliza el registro de auditoría cuando se intenta duplicar un sistema (DRY)"""
         audit_data = self._extraer_auditoria(request)
@@ -167,13 +212,14 @@ class ClienteService:
   
         tiempo_cache = settings.SSO_TICKET_LIFETIME_MINUTES * 60
         cache.set(f"sso_ticket:{ticket}", identificador_usuario, timeout=tiempo_cache)
-
-     
         cache.set(f"sso_ticket_start:{ticket}", tiempo_inicio_sesion, timeout=tiempo_cache)
 
+        
+
         if audit_data.get('correlation_id'):
-            
             cache.set(f"sso_ticket_cid:{ticket}", audit_data.get('correlation_id'), timeout=tiempo_cache)
+
+        cache.set(f"sso_ticket_scopes:{ticket}", campos_aprobados, timeout=tiempo_cache)
 
         # LogAuditoria.objects.create(
         #     ip_origen=anonymize_ip(audit_data.get("ip", "0.0.0.0")),
@@ -260,73 +306,114 @@ class ClienteService:
             self.registrar_incidente_seguridad(str(e), ticket, audit_data, request)
             raise e    
 
+
     def consumir_ticket(self, ticket: str, cliente=None, audit_data: dict = None) -> tuple:
         auth_obj = self.repository.obtener_codigo_valido(ticket)
         if not auth_obj or not auth_obj.es_valido:
             raise Exception("El código de autorización es inválido, superó su límite de usos o expiró.")
             
-        with transaction.atomic():    
-            scopes_aprobados = auth_obj.scopes_aprobados
-
-            auth_obj.usos_actuales += 1
-            if auth_obj.usos_actuales >= auth_obj.usos_permitidos:
-                auth_obj.activo = False
-            auth_obj.save()
-
-            identificador_real = cache.get(f"sso_ticket:{ticket}")
-            correlation_id_original = cache.get(f"sso_ticket_cid:{ticket}")
-
-            if not identificador_real:
-                raise Exception("El código expiró o no tiene contexto de identidad asociado.")
-
-           
-            correlation_header = audit_data.get('correlation_id') if audit_data else None
-
+        # if cliente and auth_obj.cliente_id != cliente.id:
+        #     # Alguien intenta canjear un ticket que le pertenece a otro sistema
+        #     raise Exception("Violación de Seguridad: El ticket no pertenece a este cliente.")
+         
+        if cliente and auth_obj.cliente_id != cliente.id:
+            identificador_comprometido = cache.get(f"sso_ticket:{ticket}")
             
-            if not correlation_header or str(correlation_header) != str(correlation_id_original):
-                
-                auth_obj.activo = False
-                auth_obj.save()
-                cache.delete(f"sso_ticket:{ticket}")
-                cache.delete(f"sso_ticket_cid:{ticket}")
-                cache.delete(f"sso_ticket_start:{ticket}")
-                
-                
+            cache.delete(f"sso_ticket:{ticket}")
+            cache.delete(f"sso_ticket_cid:{ticket}")
+            cache.delete(f"sso_ticket_scopes:{ticket}")
+            cache.delete(f"sso_ticket_start:{ticket}")
+            
+            transaction.on_commit(
+                lambda: tarea_procesar_actualizacion_sso.delay({
+                    "ticket": ticket, 
+                    "bloquear": True  
+                })
+            )
+            
+           
+            if identificador_comprometido:
                 self.registrar_cierre_sesion(
-                    identificador_usuario=identificador_real,
+                    identificador_usuario=identificador_comprometido,
                     audit_data=audit_data, 
                     close_reason=MotivoCierreSesion.FORCED_TERMINATION.value,
                     token_revoked=True,
                     duracion_segundos=0
                 )
                 
-               
-                raise Exception("Violación de Seguridad (LOG-01): El Correlation-ID enviado falta o no coincide con la sesión original.")
+            raise Exception("Violación de Seguridad: Intento de cruce de clientes. El token ha sido revocado y la sesión cerrada.")
 
-         
-            if cliente:
-                self.repository.registrar_vinculo_usuario(cliente, identificador_real)
+        identificador_real = cache.get(f"sso_ticket:{ticket}")
+        correlation_id_original = cache.get(f"sso_ticket_cid:{ticket}")
+        scopes_aprobados = cache.get(f"sso_ticket_scopes:{ticket}")
 
-            if not auth_obj.activo:
-                cache.delete(f"sso_ticket:{ticket}")
-                cache.delete(f"sso_ticket_cid:{ticket}")
-                
-                tiempo_inicio_sesion = cache.get(f"sso_ticket_start:{ticket}")
-                duracion = int(time.time() - tiempo_inicio_sesion) if tiempo_inicio_sesion else 0
 
-          
-
-                self.registrar_cierre_sesion(
-                    identificador_usuario=identificador_real,
-           
-                    audit_data=audit_data,
-                    close_reason=MotivoCierreSesion.FORCED_TERMINATION.value,
-                    token_revoked=True,
-                    duracion_segundos=duracion
-                )
+        if not identificador_real or scopes_aprobados is None:
             
-            # return identificador_real, scopes_aprobados, correlation_id_original
-            return identificador_real, scopes_aprobados
+            transaction.on_commit(
+                lambda: tarea_procesar_actualizacion_sso.delay({
+                    "ticket": ticket, 
+                    "bloquear": True  
+                })
+            )
+            raise Exception("El código expiró en caché o no tiene contexto de identidad asociado.")
+        
+
+        correlation_header = audit_data.get('correlation_id') if audit_data else None
+
+        if not correlation_header or str(correlation_header) != str(correlation_id_original):
+
+            cache.delete(f"sso_ticket:{ticket}")
+            cache.delete(f"sso_ticket_cid:{ticket}")
+            cache.delete(f"sso_ticket_scopes:{ticket}")
+            cache.delete(f"sso_ticket_start:{ticket}")
+            
+            self.registrar_cierre_sesion(
+                identificador_usuario=identificador_real,
+                audit_data=audit_data, 
+                close_reason=MotivoCierreSesion.FORCED_TERMINATION.value,
+                token_revoked=True,
+                duracion_segundos=0
+            )
+            
+           
+            transaction.on_commit(
+                lambda: tarea_procesar_actualizacion_sso.delay({"ticket": ticket, "bloquear": True})
+            )
+            raise Exception("Violación de Seguridad (LOG-01): El Correlation-ID enviado falta o no coincide.")
+
+    
+        cache.delete(f"sso_ticket:{ticket}")
+        cache.delete(f"sso_ticket_cid:{ticket}")
+        cache.delete(f"sso_ticket_scopes:{ticket}")
+        
+        tiempo_inicio_sesion = cache.get(f"sso_ticket_start:{ticket}")
+        duracion = int(time.time() - tiempo_inicio_sesion) if tiempo_inicio_sesion else 0
+        cache.delete(f"sso_ticket_start:{ticket}")
+
+        self.registrar_cierre_sesion(
+            identificador_usuario=identificador_real,
+            audit_data=audit_data,
+            close_reason=MotivoCierreSesion.FORCED_TERMINATION.value,
+            token_revoked=True,
+            duracion_segundos=duracion
+        )
+
+       
+        paquete_actualizacion = {
+            "ticket": ticket,
+            "cliente_id": str(cliente.id) if cliente else None,
+            "identificador_usuario": identificador_real,
+            "bloquear": False
+        }
+        
+        transaction.on_commit(
+            lambda: tarea_procesar_actualizacion_sso.delay(paquete_actualizacion)
+        )
+        
+        
+        return identificador_real, scopes_aprobados
+
     # --- LÓGICA DE VALIDACIÓN ---
 
     def validar_solicitud_sso(self, client_id: str, redirect_uri: str):
@@ -407,7 +494,7 @@ class ClienteService:
                     descripcion=input_data.descripcion,
                     config_retorno=input_data.configuracion_retorno or {},
                     expira_en=input_data.expira_en,
-                    requiere_vinculacion_unica=getattr(input_data, 'requiere_vinculacion_unica', False) # <-- AQUÍ SE GUARDA
+                    requiere_vinculacion_unica=getattr(input_data, 'requiere_vinculacion_unica', False) 
                 )
 
                 if input_data.contacto:

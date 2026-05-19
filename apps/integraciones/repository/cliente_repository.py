@@ -35,7 +35,7 @@ class ClienteRepository:
             'origenes_permitidos': origenes,
             'limite_peticiones_hora': limite,
             'activo': True,
-            'requiere_vinculacion_unica': requiere_vinculacion_unica, # <-- AÑADIR ESTO
+            'requiere_vinculacion_unica': requiere_vinculacion_unica,
         }
         if descripcion: datos['descripcion'] = descripcion
         if config_retorno: datos['configuracion_retorno'] = config_retorno
@@ -85,7 +85,7 @@ class ClienteRepository:
         Verifica si el estudiante ya tiene una entrada en la tabla de matrimonios.
         Se usa en la Fase 1 para bloquear el login si es vinculación única.
         """
-        from ..models.clientes_remotos import VinculoSsoUsuario # Import local para evitar circular imports
+        from ..models.clientes_remotos import VinculoSsoUsuario
         
         return VinculoSsoUsuario.objects.filter(
             cliente=cliente,

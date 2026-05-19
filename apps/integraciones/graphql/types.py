@@ -41,22 +41,45 @@ class ClienteRemotoType:
     def contactos(self) -> List[ContactoExternoType]:
         return self.contactos.all()
 
+# @strawberry.type
+# class EstudianteExternoType:
+#     numero_registro: Optional[str] = None
+#     nombre: Optional[str] = None
+#     apellido: Optional[str] = None
+#     carnet_identidad: Optional[str] = None
+#     estado_academico: Optional[str] = None
+#     fecha_nacimiento: Optional[str] = None
+#     direccion: Optional[str] = None
+#     sexo: Optional[str] = None
+#     carrera_id: Optional[str] = None
+#     facultad_id: Optional[str] = None
+#     plan_carrera: Optional[str] = None
+#     email: Optional[str] = None
+#     celular: Optional[str] = None
+#     promedio: Optional[str] = None
 @strawberry.type
 class EstudianteExternoType:
+    # --- Datos Personales y Contacto ---
     numero_registro: Optional[str] = None
     nombre: Optional[str] = None
     apellido: Optional[str] = None
     carnet_identidad: Optional[str] = None
-    estado_academico: Optional[str] = None
     fecha_nacimiento: Optional[str] = None
     direccion: Optional[str] = None
-    sexo: Optional[str] = None
-    carrera_id: Optional[str] = None
-    facultad_id: Optional[str] = None
-    plan_carrera: Optional[str] = None
     email: Optional[str] = None
     celular: Optional[str] = None
-    promedio: Optional[str] = None
+    genero: Optional[str] = None  
+    
+    # --- Datos Académicos Asociados ---
+    estado_academico: Optional[str] = None
+    codigo_carrera: Optional[str] = None # Cambiado de 'carrera_id'
+    nombre_carrera: Optional[str] = None # NUEVO
+    tipo_carrera: Optional[str] = None   # NUEVO
+    nivel_carrera: Optional[str] = None  # NUEVO
+    modalidad_carrera: Optional[str] = None # NUEVO
+    titulo_otorgado: Optional[str] = None   # NUEVO
+    nombre_facultad: Optional[str] = None   # Cambiado de 'facultad_id'
+    sigla_facultad: Optional[str] = None    # NUEVO
 
 @strawberry.type
 class ClienteSsoType:
